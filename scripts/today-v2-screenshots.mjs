@@ -46,6 +46,9 @@ const cookies = login.headers.getSetCookie().map((cookie) => {
 });
 const csrf = cookies.find((cookie) => cookie.name === "ascent_csrf")?.value ?? "";
 const cookieHeader = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
+const currentPrefs = await fetch(`${base}/api/prefs`, { headers: { cookie: cookieHeader } });
+if (!currentPrefs.ok) throw new Error(`Could not read the original theme preference (${currentPrefs.status}).`);
+const originalTheme = (await currentPrefs.json()).theme;
 
 fs.mkdirSync(path.join(out, tag), { recursive: true });
 const browser = await puppeteer.launch({ executablePath: browserPath, headless: "new", args: ["--no-sandbox", "--force-device-scale-factor=1"] });
@@ -92,8 +95,14 @@ try {
   }
 } finally {
   await browser.close();
+  const restored = await fetch(`${base}/api/prefs`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", "x-csrf-token": csrf, cookie: cookieHeader },
+    body: JSON.stringify({ theme: originalTheme }),
+  });
+  if (!restored.ok) failures += 1;
   await fixtureCleanup();
   await pool.end();
 }
 
-if (failures) throw new Error(`${failures} viewport(s) have horizontal overflow.`);
+if (failures) throw new Error(`${failures} screenshot check(s) failed (overflow or theme restoration).`);

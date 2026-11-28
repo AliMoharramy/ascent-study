@@ -2,7 +2,7 @@
 
 `before/` captures the reviewed build at `4355a0bff6861d79a2f18ebc01367f52b456273e`. `after/` captures the R1 implementation on the same disposable local demo database and game day.
 
-Both sets use the same seeded Core mission, 12 due Forge cards, one due fixed Study Log review, focus total, Quest Board claim, and Vault roll. The screenshot runner adds and removes only the missing fixed-review/reward display fixtures. Each theme and viewport uses the same state. Images are full-page captures; the browser suite separately asserts that Start focus is inside the initial viewport at all three mobile heights and checks horizontal overflow.
+Both sets use the same seeded Core mission, 12 due Forge cards, one due fixed Study Log review, focus total, Quest Board claim, and Vault roll. The screenshot runner adds and removes only the missing fixed-review/reward display fixtures, then restores the account's original theme preference. Each theme and viewport uses the same state. Images are full-page captures; the browser suite separately asserts that Start focus is inside the initial viewport at all three mobile heights and checks horizontal overflow.
 
 Matched 1280×900 Cream screenshots also cover `populated-fixed-review`, `open-loop`, `rest-day`, `no-core`, `empty-queues`, `focus-running`, and `focus-paused` under `before/scenarios/` and `after/scenarios/`. The scenario runner changes only disposable local fixtures and restores them after capture. `before/` uses `--capture-only` because it runs against reviewed code that predates the R1 assertions; `after/` runs with assertions enabled.
 
