@@ -1,4 +1,4 @@
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, desc, eq, gte, lte, ne } from "drizzle-orm";
 import { z } from "zod";
 import { withUserTransaction, type Db } from "@/db/client";
 import { courses, focusSessions, lessons, personalTasks, quests, type FocusKind } from "@/db/schema";
@@ -293,8 +293,34 @@ export async function sessionsForDay(db: Db, userId: string, day: string): Promi
   return await db.select().from(focusSessions).where(and(eq(focusSessions.userId, userId), eq(focusSessions.gameDay, day))).orderBy(desc(focusSessions.startedAt));
 }
 
+export type FocusMinuteTotals = { todayMinutes: number; todayRecordedMinutes: number };
+
+/** Returns recorded and live-inclusive focus totals from the same persisted Game Day range query. */
+export async function focusMinutesByGameDay(db: Db, userId: string, startDay: string, endDay: string, now = new Date()): Promise<Record<string, FocusMinuteTotals>> {
+  const rows = await db.select().from(focusSessions)
+    .where(and(eq(focusSessions.userId, userId), gte(focusSessions.gameDay, startDay), lte(focusSessions.gameDay, endDay)));
+  const byDay = new Map<string, FocusMinuteTotals>();
+  for (const row of rows) {
+    const totals = byDay.get(row.gameDay) ?? { todayMinutes: 0, todayRecordedMinutes: 0 };
+    if (row.status === "ended") {
+      const minutes = row.minutes ?? 0;
+      totals.todayMinutes += minutes;
+      totals.todayRecordedMinutes += minutes;
+    } else {
+      totals.todayMinutes += focusedMinutes(toState(row), now);
+    }
+    byDay.set(row.gameDay, totals);
+  }
+  return Object.fromEntries(byDay);
+}
+
+export async function focusMinutesForDay(db: Db, userId: string, day: string, now = new Date()): Promise<FocusMinuteTotals> {
+  const byDay = await focusMinutesByGameDay(db, userId, day, day, now);
+  return byDay[day] ?? { todayMinutes: 0, todayRecordedMinutes: 0 };
+}
+
 export async function minutesForDay(db: Db, userId: string, day: string, now = new Date()): Promise<number> {
-  return (await sessionsForDay(db, userId, day)).reduce((sum, r) => sum + (r.status === "ended" ? (r.minutes ?? 0) : focusedMinutes(toState(r), now)), 0);
+  return (await focusMinutesForDay(db, userId, day, now)).todayMinutes;
 }
 
 // ── R1: idle detection, manual entry (F-LOG-06/07) ───────────

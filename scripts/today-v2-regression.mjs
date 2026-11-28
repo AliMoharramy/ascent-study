@@ -11,6 +11,7 @@ const flag = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) 
 const base = flag("--base", process.env.QA_BASE ?? "http://127.0.0.1:3000").replace(/\/$/, "");
 const testCase = flag("--case", "all");
 const captureStates = flag("--capture-states", null);
+const captureScenarios = flag("--capture-scenarios", null)?.split(",").filter(Boolean) ?? null;
 const captureOnly = args.includes("--capture-only");
 const user = process.env.QA_USER ?? "demo";
 const password = process.env.QA_PASSWORD ?? "demo-password-123";
@@ -66,8 +67,10 @@ const first = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 const secondContext = await browser.createBrowserContext();
 const second = await secondContext.newPage();
 let rscRequests = 0;
+let focusGetRequests = 0;
 first.on("request", (request) => {
   if (new URL(request.url()).searchParams.has("_rsc")) rscRequests += 1;
+  if (request.method() === "GET" && new URL(request.url()).pathname === "/api/focus") focusGetRequests += 1;
 });
 
 async function request(page, path, body) {
@@ -89,7 +92,7 @@ const pressOnBody = async (page, key) => {
 };
 
 async function captureState(name) {
-  if (!captureStates) return;
+  if (!captureStates || (captureScenarios && !captureScenarios.includes(name))) return;
   const dir = path.resolve("docs/screenshots/today-v2/r1", captureStates, "scenarios");
   fs.mkdirSync(dir, { recursive: true });
   await first.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
@@ -104,48 +107,161 @@ function verifyState(condition, message) {
 async function verifyFocusSync() {
   const idle = await focusState(second);
   assert.equal(idle.session, null, "use an idle disposable QA account for this regression");
-  const beforeOverview = await first.$eval(".today-overview", (element) => element.innerText);
-  const beforeRecorded = Number(beforeOverview.match(/RECORDED FOCUS\s*\/\s*GOAL\s*(\d+)/i)?.[1]);
-  assert.ok(Number.isFinite(beforeRecorded), "the initial Daily Overview exposes the recorded focus total");
-  const beforeCore = await first.$eval(".today-core", (element) => element.innerText);
-  const beforeRsc = rscRequests;
+  const readOverview = async () => Number((await first.$eval(".today-overview", (element) => element.innerText)).match(/RECORDED FOCUS\s*\/\s*GOAL\s*(\d+)/i)?.[1]);
+  const readCoreProgress = async () => Number((await first.$eval(".today-core", (element) => element.innerText)).match(/Core progress\s*(\d+(?:\.\d+)?)\s*\//i)?.[1]);
+  const readDatabaseProjection = async () => {
+    const recorded = await pool.query(
+      "SELECT COALESCE(sum(minutes), 0)::int AS minutes FROM focus_sessions WHERE user_id = $1 AND game_day = $2 AND status = 'ended'",
+      [account.id, today],
+    );
+    const core = await pool.query("SELECT progress FROM quests WHERE user_id = $1 AND date = $2 AND kind = 'core' LIMIT 1", [account.id, today]);
+    return { recorded: Number(recorded.rows[0].minutes), core: Number(core.rows[0]?.progress) };
+  };
+  const readWeek = async () => {
+    const text = await first.$eval(".today-progress [aria-label='Weekly focus distribution']", (element) => element.innerText);
+    const match = text.match(/(\d+) active days?\s*·\s*(\d+) recorded min/i);
+    assert.ok(match, `weekly chart exposes its recorded total and active days: ${text}`);
+    return { activeDays: Number(match[1]), minutes: Number(match[2]) };
+  };
+  const readRecordedWeekFromDatabase = async () => {
+    const weekStart = addDaysIso(today, -((new Date(`${today}T12:00:00Z`).getUTCDay() + 1) % 7));
+    const rows = await pool.query(
+      "SELECT game_day, sum(minutes)::int AS minutes FROM focus_sessions WHERE user_id = $1 AND game_day BETWEEN $2 AND $3 AND status = 'ended' GROUP BY game_day",
+      [account.id, weekStart, addDaysIso(weekStart, 6)],
+    );
+    const days = rows.rows.filter((row) => Number(row.minutes) > 0).length;
+    return { activeDays: days, minutes: rows.rows.reduce((sum, row) => sum + Number(row.minutes), 0) };
+  };
+  const waitForRscCount = async (count) => {
+    const deadline = Date.now() + 12_000;
+    while (rscRequests <= count && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(rscRequests > count, "recorded focus changes refresh the server-owned projections");
+  };
+  const waitForFocusGet = async (count) => {
+    const deadline = Date.now() + 5_000;
+    while (focusGetRequests <= count && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(focusGetRequests > count, "visibility synchronization polls the server-owned session");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  };
 
-  const started = await request(second, "/api/focus", { action: "start", kind: "video", clientRequestId: `today-v2-r1-${crypto.randomUUID()}` });
-  assert.equal(started.ok, true, `second browser starts a focus session (HTTP ${started.status})`);
-  const sessionId = started.payload.session?.id;
-  assert.ok(sessionId, "the external browser receives the server-owned session ID");
+  async function finishExternalBlock(label) {
+    const started = await request(second, "/api/focus", { action: "start", kind: "video", clientRequestId: `today-v2-r2-${label}-${crypto.randomUUID()}` });
+    assert.equal(started.ok, true, `second browser starts an external focus session (HTTP ${started.status})`);
+    const sessionId = started.payload.session?.id;
+    assert.ok(sessionId, "the external browser receives the server-owned session ID");
+    const backdated = await pool.query(
+      "UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2 AND status = 'running'",
+      [sessionId, account.id],
+    );
+    assert.equal(backdated.rowCount, 1, "the local fixture contains the new running session");
+    const stopped = await request(second, "/api/focus", { action: "stop" });
+    assert.equal(stopped.ok, true, `second browser completes the focus session (HTTP ${stopped.status})`);
+    assert.equal(stopped.payload.session?.status, "ended");
+    return await focusState(second);
+  }
 
-  // Backdate only the disposable local fixture to exercise a completed focus block without a 25-minute sleep.
-  const backdated = await pool.query(
-    "UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2 AND status = 'running'",
-    [sessionId, account.id],
-  );
-  assert.equal(backdated.rowCount, 1, "the local fixture contains the new running session");
-  const stopped = await request(second, "/api/focus", { action: "stop" });
-  assert.equal(stopped.ok, true, `second browser completes the focus session (HTTP ${stopped.status})`);
-  assert.equal(stopped.payload.session?.status, "ended");
-  const remote = await focusState(second);
-  assert.ok(remote.todayMinutes > idle.todayMinutes, "the server recorded a completed external focus minute");
+  for (const followup of ["idle", "running", "paused"]) {
+    const beforeRecorded = await readOverview();
+    const beforeCore = await readCoreProgress();
+    const beforeRsc = rscRequests;
+    await finishExternalBlock(followup);
+    let nextSession = null;
+    if (followup !== "idle") {
+      const next = await request(second, "/api/focus", {
+        action: "start",
+        kind: "tests",
+        taskSource: "Courses",
+        taskId: `r2-next-${followup}`,
+        taskTitle: `Next session ${followup}`,
+        clientRequestId: `today-v2-r2-next-${followup}-${crypto.randomUUID()}`,
+      });
+      assert.equal(next.ok, true, `a following ${followup} session starts (HTTP ${next.status})`);
+      nextSession = next.payload.session;
+      assert.ok(nextSession?.id, "the following session keeps a server-owned identity");
+      await pool.query("UPDATE focus_sessions SET started_at = NOW() - INTERVAL '8 minutes' WHERE id = $1 AND user_id = $2", [nextSession.id, account.id]);
+      if (followup === "paused") {
+        const paused = await request(second, "/api/focus", { action: "pause" });
+        assert.equal(paused.payload.session?.status, "paused");
+      }
+    }
+    const expected = await readDatabaseProjection();
+    const expectedWeek = await readRecordedWeekFromDatabase();
+    await first.bringToFront();
+    await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await waitForRscCount(beforeRsc);
+    await first.waitForFunction((value) => {
+      const text = document.querySelector(".today-overview")?.innerText ?? "";
+      return Number(text.match(/RECORDED FOCUS\s*\/\s*GOAL\s*(\d+)/i)?.[1]) === value;
+    }, { timeout: 12_000 }, expected.recorded);
+    await first.waitForFunction((value) => {
+      const text = document.querySelector(".today-core")?.innerText ?? "";
+      return Number(text.match(/Core progress\s*(\d+(?:\.\d+)?)\s*\//i)?.[1]) === value;
+    }, { timeout: 12_000 }, expected.core);
+    assert.equal(await readOverview(), expected.recorded, "Daily Overview equals persisted completed-session minutes");
+    assert.equal(await readCoreProgress(), expected.core, "Core Mission equals the server's refreshed quest progress");
+    assert.deepEqual(await readWeek(), expectedWeek, "weekly totals and active days equal completed sessions only");
+    assert.ok(expected.recorded > beforeRecorded, "completed external focus advances persisted recorded progress");
+    assert.ok(expected.core > beforeCore, "completed external focus advances the server-owned Core projection");
 
-  await first.bringToFront();
+    if (nextSession) {
+      const visibleFocus = await first.$eval(".today-focus", (element) => element.innerText);
+      assert.ok(visibleFocus.includes(nextSession.taskTitle), "sync preserves the active session task association");
+      const synced = await focusState(first);
+      assert.equal(synced.session?.id, nextSession.id, "sync preserves the newer server-owned session identity");
+      assert.equal(synced.session?.status, followup, "sync preserves running and paused status");
+      assert.ok(synced.todayMinutes > synced.todayRecordedMinutes, "the existing todayMinutes field retains its live-inclusive contract");
+      const unchangedRsc = rscRequests;
+      const unchangedPoll = focusGetRequests;
+      await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await waitForFocusGet(unchangedPoll);
+      assert.equal(rscRequests, unchangedRsc, "polls with unchanged recorded progress do not refresh an active session");
+      await request(second, "/api/focus", { action: "discard" });
+      await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    }
+
+    const afterRefresh = rscRequests;
+    await new Promise((resolve) => setTimeout(resolve, 1_800));
+    assert.equal(rscRequests, afterRefresh, "unchanged active-session polls do not trigger refresh storms");
+    console.log(`PASS F01 external completion → ${followup}: ${beforeRecorded} → ${expected.recorded} recorded minutes; Core ${beforeCore} → ${expected.core}.`);
+  }
+
+  // Hold one old idle response, start through the Today control, then release it after the POST applied.
+  let heldRequest;
+  let holdNextGet = true;
+  let signalHeld;
+  const held = new Promise((resolve) => { signalHeld = resolve; });
+  await first.setRequestInterception(true);
+  const interceptor = async (intercepted) => {
+    if (holdNextGet && intercepted.method() === "GET" && new URL(intercepted.url()).pathname === "/api/focus") {
+      holdNextGet = false;
+      heldRequest = intercepted;
+      signalHeld();
+      return;
+    }
+    await intercepted.continue();
+  };
+  first.on("request", interceptor);
   await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await first.waitForFunction((minutes) => {
-    const text = document.querySelector(".today-overview")?.innerText ?? "";
-    const recorded = Number(text.match(/RECORDED FOCUS\s*\/\s*GOAL\s*(\d+)/i)?.[1]);
-    return Number.isFinite(recorded) && recorded >= minutes;
-  }, { timeout: 12_000 }, remote.todayMinutes);
-  const afterOverview = await first.$eval(".today-overview", (element) => element.innerText);
-  const afterRecorded = Number(afterOverview.match(/RECORDED FOCUS\s*\/\s*GOAL\s*(\d+)/i)?.[1]);
-  assert.ok(afterRecorded > beforeRecorded, "Daily Overview advances its server-owned recorded focus value");
-  await first.waitForFunction((before) => document.querySelector(".today-core")?.innerText !== before, { timeout: 12_000 }, beforeCore);
-
-  const afterCore = await first.$eval(".today-core", (element) => element.innerText);
-  assert.notEqual(afterCore, beforeCore, "the time-based Core projection is refreshed with recorded focus");
-  assert.ok(rscRequests > beforeRsc, "a server component refresh updates Daily Overview and Core Mission");
-  const afterRefresh = rscRequests;
-  await new Promise((resolve) => setTimeout(resolve, 1_800));
-  assert.equal(rscRequests, afterRefresh, "unchanged 250 ms timer renders do not trigger refresh storms");
-  console.log(`PASS F01 cross-browser completion: ${idle.todayMinutes} → ${remote.todayMinutes} minutes; overview, Core and one server projection refresh updated.`);
+  await Promise.race([held, new Promise((_, reject) => setTimeout(() => reject(new Error("poll request was not intercepted")), 3_000))]);
+  await first.click(".today-focus button.btn-primary");
+  await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+  const latest = await focusState(second);
+  assert.ok(latest.session?.id, "the local start creates the newer session");
+  const recent = await first.$eval(".today-focus", (element) => element.innerText);
+  assert.ok(recent.includes("Running"), "the latest POST response applied the running state");
+  await heldRequest.respond({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ session: null, todayMinutes: latest.todayMinutes, todayRecordedMinutes: latest.todayRecordedMinutes, serverNow: new Date().toISOString() }),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.match(await first.$eval(".today-focus", (element) => element.innerText), /Running/, "a delayed stale poll cannot erase the newer session state");
+  first.off("request", interceptor);
+  await first.setRequestInterception(false);
+  await request(second, "/api/focus", { action: "discard" });
+  await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await first.waitForSelector(".today-focus details > summary", { timeout: 5_000 });
+  console.log("PASS F01 delayed poll cannot overwrite a newer local session action.");
 }
 
 async function verifyKeyboardAndQuickActions() {
@@ -372,18 +488,36 @@ async function verifyStateMatrix() {
   const restoredAdaptiveCount = Number((await first.$eval(".today-queue", (element) => element.innerText)).match(/Adaptive review\s*·\s*(\d+) due/i)?.[1]);
   verifyState(restoredAdaptiveCount === initialAdaptiveCount, "the state fixture restores the original adaptive queue dates");
 
+  const weekStart = addDaysIso(today, -((new Date(`${today}T12:00:00Z`).getUTCDay() + 1) % 7));
+  const weeklyFromDatabase = async () => {
+    const rows = await pool.query(
+      "SELECT game_day, sum(minutes)::int AS minutes FROM focus_sessions WHERE user_id = $1 AND game_day BETWEEN $2 AND $3 AND status = 'ended' GROUP BY game_day",
+      [account.id, weekStart, addDaysIso(weekStart, 6)],
+    );
+    return { activeDays: rows.rows.filter((row) => Number(row.minutes) > 0).length, minutes: rows.rows.reduce((sum, row) => sum + Number(row.minutes), 0) };
+  };
+  const weeklyFromPage = async () => {
+    const text = await first.$eval(".today-progress [aria-label='Weekly focus distribution']", (element) => element.innerText);
+    const match = text.match(/(\d+) active days?\s*·\s*(\d+) recorded min/i);
+    return match && { activeDays: Number(match[1]), minutes: Number(match[2]) };
+  };
   const started = await request(second, "/api/focus", { action: "start", kind: "video", clientRequestId: `today-v2-state-${crypto.randomUUID()}` });
   verifyState(started.ok, "the disposable account starts a focus session");
+  await pool.query("UPDATE focus_sessions SET started_at = NOW() - INTERVAL '8 minutes' WHERE id = $1 AND user_id = $2", [started.payload.session.id, account.id]);
   await first.reload({ waitUntil: "networkidle0" });
   verifyState(/Running/.test(await first.$eval(".today-focus", (element) => element.innerText)), "running focus is shown");
+  verifyState(JSON.stringify(await weeklyFromPage()) === JSON.stringify(await weeklyFromDatabase()), "running elapsed time is excluded from the recorded weekly chart");
   await captureState("focus-running");
   const paused = await request(second, "/api/focus", { action: "pause" });
   verifyState(paused.ok, "the disposable account pauses the focus session");
   await first.reload({ waitUntil: "networkidle0" });
   verifyState(/Paused/.test(await first.$eval(".today-focus", (element) => element.innerText)), "paused focus is shown");
+  verifyState(JSON.stringify(await weeklyFromPage()) === JSON.stringify(await weeklyFromDatabase()), "paused elapsed time is excluded from the recorded weekly chart");
   await captureState("focus-paused");
   const discarded = await request(second, "/api/focus", { action: "discard" });
   verifyState(discarded.ok, "the disposable account cleans up the focus session");
+  await first.reload({ waitUntil: "networkidle0" });
+  verifyState(JSON.stringify(await weeklyFromPage()) === JSON.stringify(await weeklyFromDatabase()), "discarded focus cannot inflate weekly recorded minutes or active days");
 
   for (const height of [780, 844, 900]) {
     await first.setViewport({ width: 390, height, deviceScaleFactor: 1 });

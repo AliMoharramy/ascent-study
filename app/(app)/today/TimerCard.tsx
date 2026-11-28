@@ -21,7 +21,7 @@ export type CoreQuest = { id: string; title: string; tiers: Record<"seed" | "sta
  * HeroFocusCard + focus timer (F-LOG-01). Time comes from the server: we store the offset between server and
  * client clocks and render elapsed = server elapsed + local delta. Refresh/closing the tab loses nothing.
  */
-export function TimerCard({ className, subjects, initial, initialMinutesToday, core, heroState = "idle", mascots = true }: { className?: string; subjects: Subject[]; initial: FocusView | null; initialMinutesToday: number; core?: CoreQuest | null; heroState?: HeroMascotState; mascots?: boolean }) {
+export function TimerCard({ className, subjects, initial, initialRecordedMinutesToday, core, heroState = "idle", mascots = true }: { className?: string; subjects: Subject[]; initial: FocusView | null; initialRecordedMinutesToday: number; core?: CoreQuest | null; heroState?: HeroMascotState; mascots?: boolean }) {
   const router = useRouter();
   const [session, setSession] = useState<FocusView | null>(initial);
   const [subjectId, setSubjectId] = useState<string>(initial?.subjectId ?? core?.subjectId ?? subjects[0]?.id ?? "");
@@ -32,9 +32,8 @@ export function TimerCard({ className, subjects, initial, initialMinutesToday, c
   const [blockSuccess, setBlockSuccess] = useState<string | null>(null);
   const completedBlockIds = useRef(new Set<string>());
   const successTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const observedMinutes = useRef(initialMinutesToday);
-  const observedSessionId = useRef(initial?.id ?? null);
-  const pendingRefreshUntilIdle = useRef(false);
+  const observedRecordedMinutes = useRef(initialRecordedMinutesToday);
+  const sessionActionRevision = useRef(0);
   const syncInFlight = useRef(false);
   const anchor = useRef<{ client: number; elapsed: number } | null>(initial ? { client: Date.now(), elapsed: initial.elapsedMs } : null);
 
@@ -51,29 +50,22 @@ export function TimerCard({ className, subjects, initial, initialMinutesToday, c
   }, [session?.status]);
 
   useEffect(() => {
-    observedMinutes.current = initialMinutesToday;
-  }, [initialMinutesToday]);
+    observedRecordedMinutes.current = initialRecordedMinutesToday;
+  }, [initialRecordedMinutesToday]);
 
-  // Keep the website and native widget on the same server-owned session. Refresh server projections only when
-  // recorded focus changes and the shared session is idle; the visible timer keeps using its local clock anchor.
+  // Keep the website and native widget on the same server-owned session. Refresh projections only when
+  // persisted recorded focus changes; live elapsed time never triggers a route refresh.
   const syncFocus = useCallback(async () => {
     if (syncInFlight.current) return;
     syncInFlight.current = true;
+    const sessionRevision = sessionActionRevision.current;
     try {
-      const r = await apiFetch<{ session: FocusView | null; todayMinutes?: number }>("/api/focus").catch(() => null);
+      const r = await apiFetch<{ session: FocusView | null; todayRecordedMinutes?: number }>("/api/focus").catch(() => null);
       if (!r) return;
-      const sessionEnded = !r.session && observedSessionId.current !== null;
-      observedSessionId.current = r.session?.id ?? null;
-      apply(r.session);
-      if (typeof r.todayMinutes !== "number") return;
-
-      const minutesChanged = r.todayMinutes !== observedMinutes.current;
-      observedMinutes.current = r.todayMinutes;
-      if (r.session && minutesChanged) pendingRefreshUntilIdle.current = true;
-      if (!r.session && (minutesChanged || pendingRefreshUntilIdle.current || sessionEnded)) {
-        pendingRefreshUntilIdle.current = false;
-        router.refresh();
-      }
+      if (sessionRevision === sessionActionRevision.current) apply(r.session);
+      if (typeof r.todayRecordedMinutes !== "number" || r.todayRecordedMinutes === observedRecordedMinutes.current) return;
+      observedRecordedMinutes.current = r.todayRecordedMinutes;
+      router.refresh();
     } finally {
       syncInFlight.current = false;
     }
@@ -105,6 +97,7 @@ export function TimerCard({ className, subjects, initial, initialMinutesToday, c
   const blockCompletion = useFocusBlockCompletion(session, elapsed, showBlockSuccess, syncEndedBlock);
 
   async function act(action: "start" | "pause" | "resume" | "stop" | "discard", extra: { surge?: boolean } = {}) {
+    sessionActionRevision.current += 1;
     setBusy(true);
     setError(null);
     setBlockSuccess(null);
@@ -121,6 +114,7 @@ export function TimerCard({ className, subjects, initial, initialMinutesToday, c
         surge: !!extra.surge,
         clientRequestId: requestId(),
       } : { action } });
+      sessionActionRevision.current += 1;
       if (r.blockCompleted && r.session) {
         showBlockSuccess({ ...r, blockCompleted: true, taskAutoCompleted: !!r.taskAutoCompleted });
         return;
@@ -130,6 +124,7 @@ export function TimerCard({ className, subjects, initial, initialMinutesToday, c
         if (action === "stop") void syncFocus();
       } else apply(r.session);
     } catch (e) {
+      sessionActionRevision.current += 1;
       setError((e as Error).message);
     } finally {
       setBusy(false);

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestDb, type TestDb } from "@/db/testing";
 import { focusSessions, habits, habitLogs, personalTasks, quests } from "@/db/schema";
 import { createUser } from "./auth";
-import { completeFocusBlock, discardFocus, FocusConflict, idlePause, manualFocus, minutesForDay, openSession, pauseFocus, resumeFocus, startFocus, stopFocus } from "./focus";
+import { completeFocusBlock, discardFocus, FocusConflict, focusMinutesByGameDay, idlePause, manualFocus, minutesForDay, openSession, pauseFocus, resumeFocus, startFocus, stopFocus } from "./focus";
 import { listEvents } from "@/events/store";
 
 let fixture: TestDb;
@@ -178,5 +178,55 @@ describe("PostgreSQL focus transactions", () => {
     expect(results[1]).toEqual(results[0]);
     expect(await minutesForDay(db, userId, "2026-11-13")).toBe(20);
     await expect(manualFocus(db, userId, { ...input, minutes: 21 }, { now })).rejects.toThrow(FocusConflict);
+  });
+
+  it("summarizes recorded and live focus by Game Day without changing the weekly boundary", async () => {
+    const db = fixture.db;
+    const entryNow = new Date("2026-11-22T12:00:00Z");
+    for (const entry of [
+      { day: "2026-11-13", start: "08:00", minutes: 7, clientRequestId: "before-week" },
+      { day: "2026-11-14", start: "08:00", minutes: 11, clientRequestId: "week-start" },
+      { day: "2026-11-17", start: "08:00", minutes: 5, clientRequestId: "week-middle" },
+      { day: "2026-11-20", start: "08:00", minutes: 13, clientRequestId: "week-end" },
+      { day: "2026-11-21", start: "08:00", minutes: 17, clientRequestId: "after-week" },
+    ]) {
+      await manualFocus(db, userId, entry, { tz: "UTC", rolloverHour: 0, now: entryNow });
+    }
+
+    const weekStart = "2026-11-14"; // Saturday, preserving the existing Game Day week boundary.
+    const weekEnd = "2026-11-20";
+    const completedOnly = await focusMinutesByGameDay(db, userId, weekStart, weekEnd, entryNow);
+    expect(Object.values(completedOnly).reduce((sum, day) => sum + day.todayRecordedMinutes, 0)).toBe(29);
+    expect(Object.keys(completedOnly).filter((day) => completedOnly[day]!.todayRecordedMinutes > 0)).toHaveLength(3);
+    expect(completedOnly).not.toHaveProperty("2026-11-13");
+    expect(completedOnly).not.toHaveProperty("2026-11-21");
+
+    const startAt = new Date("2026-11-16T12:00:00Z");
+    await startFocus(db, userId, { kind: "tests" }, { tz: "UTC", rolloverHour: 0, now: startAt });
+    const runningAt = new Date(startAt.getTime() + 8 * 60_000);
+    const whileRunning = await focusMinutesByGameDay(db, userId, weekStart, weekEnd, runningAt);
+    expect(whileRunning["2026-11-16"]).toEqual({ todayMinutes: 8, todayRecordedMinutes: 0 });
+    expect(await minutesForDay(db, userId, "2026-11-16", runningAt)).toBe(8);
+
+    await pauseFocus(db, userId, runningAt);
+    const pausedAt = new Date(startAt.getTime() + 15 * 60_000);
+    const whilePaused = await focusMinutesByGameDay(db, userId, weekStart, weekEnd, pausedAt);
+    expect(whilePaused["2026-11-16"]).toEqual({ todayMinutes: 8, todayRecordedMinutes: 0 });
+    expect(Object.values(whilePaused).reduce((sum, day) => sum + day.todayRecordedMinutes, 0)).toBe(29);
+
+    await discardFocus(db, userId, pausedAt);
+    const afterDiscard = await focusMinutesByGameDay(db, userId, weekStart, weekEnd, pausedAt);
+    expect(afterDiscard["2026-11-16"]).toBeUndefined();
+    expect(Object.keys(afterDiscard).filter((day) => afterDiscard[day]!.todayRecordedMinutes > 0)).toHaveLength(3);
+    expect(Object.values(afterDiscard).reduce((sum, day) => sum + day.todayRecordedMinutes, 0)).toBe(29);
+
+    const completedStart = new Date("2026-11-16T13:00:00Z");
+    await startFocus(db, userId, { kind: "video" }, { tz: "UTC", rolloverHour: 0, now: completedStart });
+    const ended = await stopFocus(db, userId, new Date(completedStart.getTime() + 26 * 60_000));
+    expect(ended).toMatchObject({ status: "ended", minutes: 25, gameDay: "2026-11-16" });
+    const afterCompletion = await focusMinutesByGameDay(db, userId, weekStart, weekEnd, new Date(completedStart.getTime() + 26 * 60_000));
+    expect(afterCompletion["2026-11-16"]).toEqual({ todayMinutes: 25, todayRecordedMinutes: 25 });
+    expect(Object.keys(afterCompletion).filter((day) => afterCompletion[day]!.todayRecordedMinutes > 0)).toHaveLength(4);
+    expect(Object.values(afterCompletion).reduce((sum, day) => sum + day.todayRecordedMinutes, 0)).toBe(54);
   });
 });

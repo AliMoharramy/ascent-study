@@ -1,9 +1,9 @@
 import { queryOne } from "@/db/client";
-import { and, asc, desc, eq, gte, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import Link from "next/link";
-import { chapters, chapterState, dayCloses, focusSessions, shields, subjects, testLogs } from "@/db/schema";
+import { chapters, chapterState, dayCloses, shields, subjects, testLogs } from "@/db/schema";
 import { requireUser } from "@/server/context";
-import { minutesForDay, openSession, view } from "@/server/focus";
+import { focusMinutesByGameDay, openSession, view } from "@/server/focus";
 import { testsForDay } from "@/server/tests";
 import { getCheckin } from "@/server/checkins";
 import { questsForDay, rulesActive, availableShields, streakBefore } from "@/server/quests";
@@ -55,9 +55,11 @@ export default async function TodayPage() {
     .filter((chapter) => activeSubjects.some((subject) => subject.id === chapter.sub))
     .map((chapter) => ({ id: chapter.id, label: `${chapter.sub.toUpperCase()} ${chapter.no} · ${chapter.title}` }));
 
-  const [open, minutesToday, tests, recentLogs, checkin, xp, board, loot, questRows, goal, adaptive, fixed] = await Promise.all([
+  const weekStart = weekStartSaturday(today);
+  const focusByDay = focusMinutesByGameDay(db, userId, weekStart, addDaysIso(weekStart, 6));
+  const [open, focusMinutesByDay, tests, recentLogs, checkin, xp, board, loot, questRows, goal, adaptive, fixed] = await Promise.all([
     openSession(db, userId),
-    minutesForDay(db, userId, today),
+    focusByDay,
     testsForDay(db, userId, today),
     db.select({ correct: testLogs.correct, wrong: testLogs.wrong }).from(testLogs).where(eq(testLogs.userId, userId)).orderBy(desc(testLogs.loggedAt)).limit(50),
     getCheckin(db, userId, today),
@@ -100,16 +102,11 @@ export default async function TodayPage() {
   const daily = quests.filter((quest) => (quest.kind === "fixed" || quest.kind === "comeback") && quest.status !== "waiting");
   const pillars = quests.filter((quest) => quest.kind === "pillar" && quest.status !== "waiting");
   const questionsToday = tests.totals.correct + tests.totals.wrong + tests.totals.blank;
+  const todayFocus = focusMinutesByDay[today] ?? { todayMinutes: 0, todayRecordedMinutes: 0 };
 
-  const weekStart = weekStartSaturday(today);
-  const weekRows = await db.select({ day: focusSessions.gameDay, minutes: focusSessions.minutes })
-    .from(focusSessions)
-    .where(and(eq(focusSessions.userId, userId), gte(focusSessions.gameDay, weekStart), lte(focusSessions.gameDay, addDaysIso(weekStart, 6))));
   const week = Array.from({ length: 7 }, (_, index) => {
     const day = addDaysIso(weekStart, index);
-    const minutes = day === today
-      ? minutesToday
-      : weekRows.filter((row) => row.day === day).reduce((sum, row) => sum + (row.minutes ?? 0), 0);
+    const minutes = focusMinutesByDay[day]?.todayRecordedMinutes ?? 0;
     return { day, minutes };
   });
   const activeDays = week.filter((day) => day.minutes > 0).length;
@@ -151,7 +148,7 @@ export default async function TodayPage() {
   if (restToday) modeNotices.push({ label: "Rest Day", text: "No penalties today and your Flame stays untouched.", href: "/plan", action: "Plan view", tone: "yellow" });
   if (finalAscent) modeNotices.push({ label: "Final Ascent", text: "Review only: skip new material and use the exam plan.", href: "/final", action: "Final kit", tone: "mint" });
 
-  const heroState = heroStateFor({ restDay: restToday, coreTier: core?.tierDone ?? null, minutesToday, focusGoalHit: goal.focus >= goal.goal.minutes });
+  const heroState = heroStateFor({ restDay: restToday, coreTier: core?.tierDone ?? null, minutesToday: todayFocus.todayMinutes, focusGoalHit: goal.focus >= goal.goal.minutes });
   const archieState = openLoop ? "warning" : tests.count ? (tests.netPct >= 45 ? "cheering" : "thinking") : "reading";
   const archieLine = openLoop ?? (tests.count
     ? `Today: ${Math.round(tests.netPct)}% net across ${tests.count} tests.${tests.netPct < 45 ? " 10 minutes in Forge lifts this the fastest." : " Keep the streak of clean logs."}`
@@ -210,7 +207,7 @@ export default async function TodayPage() {
       )}
 
       <div className="today-focus">
-        <TimerCard className="h-full" subjects={activeSubjects} initial={open ? view(open) : null} initialMinutesToday={minutesToday} core={core} heroState={heroState} mascots={cfg.flags.mascots} />
+        <TimerCard className="h-full" subjects={activeSubjects} initial={open ? view(open) : null} initialRecordedMinutesToday={todayFocus.todayRecordedMinutes} core={core} heroState={heroState} mascots={cfg.flags.mascots} />
       </div>
       <div className="today-core"><CoreMission core={core} /></div>
 

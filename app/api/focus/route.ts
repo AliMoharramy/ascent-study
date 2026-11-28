@@ -1,14 +1,14 @@
 import { z } from "zod";
 import { api, body } from "@/server/http";
-import { completeFocusBlock, idlePause, discardFocus, minutesForDay, openSession, pauseFocus, resumeFocus, startFocus, stopFocus, view } from "@/server/focus";
+import { completeFocusBlock, idlePause, discardFocus, focusMinutesForDay, minutesForDay, openSession, pauseFocus, resumeFocus, startFocus, stopFocus, view } from "@/server/focus";
 import { FOCUS_BLOCK_MINUTES } from "@/domain/timer";
 import { gameDay } from "@/lib/time";
 import { afterLog } from "@/server/after";
 
 export const GET = api(async ({ db, userId, session }) => {
-  const open = (await openSession(db, userId));
   const day = gameDay(new Date(), session.user.timezone, session.user.rolloverHour);
-  return { session: open ? view(open) : null, todayMinutes: (await minutesForDay(db, userId, day)), serverNow: new Date().toISOString() };
+  const [open, totals] = await Promise.all([openSession(db, userId), focusMinutesForDay(db, userId, day)]);
+  return { session: open ? view(open) : null, todayMinutes: totals.todayMinutes, todayRecordedMinutes: totals.todayRecordedMinutes, serverNow: new Date().toISOString() };
 });
 
 const action = z.object({ action: z.enum(["start", "pause", "resume", "stop", "complete-block", "discard", "idle"]), sessionId: z.string().min(1).max(80).optional() }).passthrough();
