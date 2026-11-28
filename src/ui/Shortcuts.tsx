@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { apiFetch, requestId } from "./client";
 import { useFeedback } from "./feedback";
 import { Modal } from "./Modal";
+import { isInteractiveShortcutTarget } from "./keyboard";
 
 /**
  * Keyboard-first logging (#49, F-UXD-02): S Surge, T test log, N idea, F focus mode, U undo, ? help,
@@ -36,8 +37,7 @@ export function Shortcuts() {
 
   useEffect(() => {
     const onKey = async (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement;
-      if (e.ctrlKey || e.metaKey || e.altKey || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) || el.isContentEditable || document.querySelector("dialog[open]")) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || isInteractiveShortcutTarget(e.target) || document.querySelector("dialog[open]")) return;
       const k = e.key.toLowerCase();
       if (Date.now() - g.current < 1200 && NAV[k]) {
         g.current = 0;

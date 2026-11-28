@@ -10,6 +10,7 @@ type IconSpec = { fill?: string; stroke: string };
 
 const paths = {
   arrow: { stroke: "M5 12h14M13 6l6 6-6 6" },
+  chevronDown: { stroke: "M6 9l6 6 6-6" },
   play: { stroke: "M8 5.5v13l11-6.5z" },
   pause: { stroke: "M8 5h3v14H8zM13 5h3v14h-3z" },
   stop: { stroke: "M6 6h12v12H6z" },
