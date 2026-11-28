@@ -1,6 +1,7 @@
 import type { CoreQuest } from "./TimerCard";
 import { Card, Eyebrow, ProgressBar, cx } from "@/ui/components";
 import { Icon } from "@/ui/icons";
+import { DisclosureAffordance } from "@/ui/DisclosureAffordance";
 
 const TIERS = ["seed", "standard", "stretch"] as const;
 const LABELS = { seed: "Seed", standard: "Standard", stretch: "Stretch" } as const;
@@ -40,19 +41,23 @@ export function CoreMission({ core }: { core: CoreQuest | null }) {
         <ProgressBar value={progress} tone="surface" track="dark" label={`Core progress, Standard threshold ${core.target.standard} ${metric}`} className="[&>div]:bg-on-color" />
       </div>
 
-      <ol className="grid gap-1.5" aria-label="Core mission tiers">
-        {TIERS.map((tier) => (
-          <li key={tier} className={cx("flex min-w-0 items-start gap-2 rounded-2xl px-3 py-2", reached(tier) ? "bg-on-color text-white" : "bg-on-color/10")}>
-            <span className={cx("mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2", reached(tier) ? "border-lime bg-lime text-on-color" : "border-on-color/60")} aria-hidden="true">
-              {reached(tier) && <Icon name="check" size={12} />}
-            </span>
-            <span className="w-20 shrink-0 text-caption font-extrabold uppercase tracking-wider">{LABELS[tier]}</span>
-            <span className="min-w-0 break-words text-body-s font-bold" dir="auto">{core.tiers[tier]}</span>
-          </li>
-        ))}
-      </ol>
-
-      <p className="text-caption font-bold opacity-75">Seed keeps the day counted · Standard keeps your Flame · Stretch is an extra challenge.</p>
+      <details className="today-core-tiers rounded-2xl border border-on-color/20 bg-on-color/5 px-3 py-2">
+        <summary className="today-disclosure-summary min-h-10 cursor-pointer font-extrabold">
+          <span>Tier details · Seed, Standard &amp; Stretch</span><DisclosureAffordance />
+        </summary>
+        <ol className="mt-2 grid gap-1.5" aria-label="Core mission tiers">
+          {TIERS.map((tier) => (
+            <li key={tier} className={cx("flex min-w-0 items-start gap-2 rounded-2xl px-3 py-2", reached(tier) ? "bg-on-color text-white" : "bg-on-color/10")}>
+              <span className={cx("mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2", reached(tier) ? "border-lime bg-lime text-on-color" : "border-on-color/60")} aria-hidden="true">
+                {reached(tier) && <Icon name="check" size={12} />}
+              </span>
+              <span className="w-20 shrink-0 text-caption font-extrabold uppercase tracking-wider">{LABELS[tier]}</span>
+              <span className="min-w-0 break-words text-body-s font-bold" dir="auto">{core.tiers[tier]}</span>
+            </li>
+          ))}
+        </ol>
+        <p className="mt-2 text-caption font-bold opacity-75">Seed keeps the day counted · Standard keeps your Flame · Stretch is an extra challenge.</p>
+      </details>
     </Card>
   );
 }

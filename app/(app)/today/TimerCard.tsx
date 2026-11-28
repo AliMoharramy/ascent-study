@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import type { FocusView } from "@/server/focus";
 import { formatClock } from "@/domain/timer";
 import { FOCUS_KIND_OPTIONS, focusKindLabel, type FocusKind } from "@/domain/focus";
@@ -8,7 +9,9 @@ import { apiFetch, requestId } from "@/ui/client";
 import { MascotSlot, type HeroMascotState } from "@/ui/Mascot";
 import { Chip, cx, Eyebrow } from "@/ui/components";
 import { Icon } from "@/ui/icons";
+import { DisclosureAffordance } from "@/ui/DisclosureAffordance";
 import { useFocusBlockCompletion, type FocusBlockResult } from "@/ui/useFocusBlockCompletion";
+import { isInteractiveShortcutTarget } from "@/ui/keyboard";
 
 type Subject = { id: string; nameEn: string; nameFa: string };
 
@@ -18,7 +21,8 @@ export type CoreQuest = { id: string; title: string; tiers: Record<"seed" | "sta
  * HeroFocusCard + focus timer (F-LOG-01). Time comes from the server: we store the offset between server and
  * client clocks and render elapsed = server elapsed + local delta. Refresh/closing the tab loses nothing.
  */
-export function TimerCard({ className, subjects, initial, core, heroState = "idle", mascots = true }: { className?: string; subjects: Subject[]; initial: FocusView | null; core?: CoreQuest | null; heroState?: HeroMascotState; mascots?: boolean }) {
+export function TimerCard({ className, subjects, initial, initialMinutesToday, core, heroState = "idle", mascots = true }: { className?: string; subjects: Subject[]; initial: FocusView | null; initialMinutesToday: number; core?: CoreQuest | null; heroState?: HeroMascotState; mascots?: boolean }) {
+  const router = useRouter();
   const [session, setSession] = useState<FocusView | null>(initial);
   const [subjectId, setSubjectId] = useState<string>(initial?.subjectId ?? core?.subjectId ?? subjects[0]?.id ?? "");
   const [kind, setKind] = useState<FocusKind>(initial?.kind ?? "video");
@@ -28,6 +32,10 @@ export function TimerCard({ className, subjects, initial, core, heroState = "idl
   const [blockSuccess, setBlockSuccess] = useState<string | null>(null);
   const completedBlockIds = useRef(new Set<string>());
   const successTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const observedMinutes = useRef(initialMinutesToday);
+  const observedSessionId = useRef(initial?.id ?? null);
+  const pendingRefreshUntilIdle = useRef(false);
+  const syncInFlight = useRef(false);
   const anchor = useRef<{ client: number; elapsed: number } | null>(initial ? { client: Date.now(), elapsed: initial.elapsedMs } : null);
 
   const apply = useCallback((v: FocusView | null) => {
@@ -42,11 +50,34 @@ export function TimerCard({ className, subjects, initial, core, heroState = "idl
     return () => clearInterval(t);
   }, [session?.status]);
 
-  // Keep the website and native widget on the same server-owned session.
+  useEffect(() => {
+    observedMinutes.current = initialMinutesToday;
+  }, [initialMinutesToday]);
+
+  // Keep the website and native widget on the same server-owned session. Refresh server projections only when
+  // recorded focus changes and the shared session is idle; the visible timer keeps using its local clock anchor.
   const syncFocus = useCallback(async () => {
-    const r = await apiFetch<{ session: FocusView | null }>("/api/focus").catch(() => null);
-    if (r) apply(r.session);
-  }, [apply]);
+    if (syncInFlight.current) return;
+    syncInFlight.current = true;
+    try {
+      const r = await apiFetch<{ session: FocusView | null; todayMinutes?: number }>("/api/focus").catch(() => null);
+      if (!r) return;
+      const sessionEnded = !r.session && observedSessionId.current !== null;
+      observedSessionId.current = r.session?.id ?? null;
+      apply(r.session);
+      if (typeof r.todayMinutes !== "number") return;
+
+      const minutesChanged = r.todayMinutes !== observedMinutes.current;
+      observedMinutes.current = r.todayMinutes;
+      if (r.session && minutesChanged) pendingRefreshUntilIdle.current = true;
+      if (!r.session && (minutesChanged || pendingRefreshUntilIdle.current || sessionEnded)) {
+        pendingRefreshUntilIdle.current = false;
+        router.refresh();
+      }
+    } finally {
+      syncInFlight.current = false;
+    }
+  }, [apply, router]);
 
   useEffect(() => {
     const poll = setInterval(() => void syncFocus(), 30_000);
@@ -96,6 +127,7 @@ export function TimerCard({ className, subjects, initial, core, heroState = "idl
       }
       if (action === "stop" || action === "discard") {
         apply(null);
+        if (action === "stop") void syncFocus();
       } else apply(r.session);
     } catch (e) {
       setError((e as Error).message);
@@ -138,8 +170,7 @@ export function TimerCard({ className, subjects, initial, core, heroState = "idl
   // keyboard: Space = start/pause/resume (when not typing)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement).tagName;
-      if (e.code !== "Space" || ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(tag)) return;
+      if (e.code !== "Space" || e.ctrlKey || e.metaKey || e.altKey || isInteractiveShortcutTarget(e.target) || document.querySelector("dialog[open]")) return;
       e.preventDefault();
       if (!session) void act("start");
       else if (session.status === "running") void act("pause");
@@ -172,8 +203,22 @@ export function TimerCard({ className, subjects, initial, core, heroState = "idl
       </div>
 
       {!session && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button className="btn-primary min-h-12 px-6 py-3 text-body" onClick={() => act("start")} disabled={busy}>
+            <Icon name="play" size={18} /> Start focus <kbd className="ms-1 rounded bg-white/15 px-1.5 text-caption">Space</kbd>
+          </button>
+          <a href="/focus" className="btn-ghost min-h-12 px-4" title="Fullscreen focus mode (F)">
+            <Icon name="expand" size={18} />
+            <span>Focus mode</span>
+          </a>
+        </div>
+      )}
+
+      {!session && (
         <details className="rounded-2xl border border-line bg-surface-2 px-3 py-2.5">
-          <summary className="min-h-8 cursor-pointer content-center font-extrabold">Session options · {focusKindLabel(kind)}</summary>
+          <summary className="today-disclosure-summary min-h-8 cursor-pointer font-extrabold">
+            <span>Session options · {focusKindLabel(kind)}</span><DisclosureAffordance />
+          </summary>
           <div className="mt-3 flex flex-col gap-3">
             <div className="flex flex-wrap gap-2" role="group" aria-label="Session type">
               {FOCUS_KIND_OPTIONS.map((option) => (
@@ -202,17 +247,6 @@ export function TimerCard({ className, subjects, initial, core, heroState = "idl
           {formatClock(elapsed)}
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          {!session && (
-            <button className="btn-primary min-h-12 px-6 py-3 text-body" onClick={() => act("start")} disabled={busy}>
-              <Icon name="play" size={18} /> Start <kbd className="ms-1 rounded bg-white/15 px-1.5 text-caption">Space</kbd>
-            </button>
-          )}
-          {!session && (
-            <a href="/focus" className="btn-ghost min-h-12 px-4" title="Fullscreen focus mode (F)">
-              <Icon name="expand" size={18} />
-              <span>Focus mode</span>
-            </a>
-          )}
           {session?.surge && <Chip tone="dark" icon="bolt">Surge ×1.2</Chip>}
           {session && running && (
             <button className="btn-primary min-h-12 px-6 py-3 text-body" onClick={() => act("pause")} disabled={busy}>

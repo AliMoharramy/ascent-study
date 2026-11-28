@@ -15,7 +15,7 @@ import { dueStudyLogReviewSummary } from "@/server/studyLogs";
 import { weekItemsFor } from "@/server/plan";
 import { boardView, lootView } from "@/server/life";
 import { xpSummary } from "@/events/projections";
-import { addDaysIso, diffDaysIso, weekStartSaturday } from "@/i18n/jalali";
+import { addDaysIso, diffDaysIso, weekStartSaturday, WEEKDAYS_EN } from "@/i18n/jalali";
 import { CAMPAIGN_DAYS, campaignDay, daysToExam, TOTAL_WEEKS, weekNoOf } from "@/lib/campaign";
 import { PHASE_WEEKS, weekPhase } from "@/domain/planner";
 import { comboState } from "@/domain/combo";
@@ -23,6 +23,7 @@ import { Card, Chip, Eyebrow, PageHeader, ProgressBar, ShadowGap } from "@/ui/co
 import { MascotSlot, heroStateFor } from "@/ui/Mascot";
 import { Icon } from "@/ui/icons";
 import { LayeredProgress } from "@/ui/LayeredProgress";
+import { DisclosureAffordance } from "@/ui/DisclosureAffordance";
 import { TimerCard, type CoreQuest } from "./TimerCard";
 import { TestLogCard } from "./TestLogCard";
 import { CheckinCard } from "./CheckinCard";
@@ -155,7 +156,8 @@ export default async function TodayPage() {
   const archieLine = openLoop ?? (tests.count
     ? `Today: ${Math.round(tests.netPct)}% net across ${tests.count} tests.${tests.netPct < 45 ? " 10 minutes in Forge lifts this the fastest." : " Keep the streak of clean logs."}`
     : "Log your first tests and I'll point at the weakest section.");
-  const rewardSummary = board.claimed ? "Claimed today" : board.allDone ? "Claim ready" : "Quest Board";
+  const boardStatus = board.claimed ? "Board claimed" : board.allDone ? "Claim ready" : "Quest Board";
+  const vaultStatus = loot.today ? "Vault ready" : "Vault after close";
 
   return (
     <div className="today-command-grid">
@@ -207,10 +209,10 @@ export default async function TodayPage() {
         </aside>
       )}
 
-      <div className="today-core"><CoreMission core={core} /></div>
       <div className="today-focus">
-        <TimerCard className="h-full" subjects={activeSubjects} initial={open ? view(open) : null} core={core} heroState={heroState} mascots={cfg.flags.mascots} />
+        <TimerCard className="h-full" subjects={activeSubjects} initial={open ? view(open) : null} initialMinutesToday={minutesToday} core={core} heroState={heroState} mascots={cfg.flags.mascots} />
       </div>
+      <div className="today-core"><CoreMission core={core} /></div>
 
       <div className="today-actions">
         <QuickActions
@@ -224,13 +226,12 @@ export default async function TodayPage() {
           <Eyebrow>Today&apos;s plan</Eyebrow>
           <h2 id="today-agenda-title" className="mt-1 font-display text-title-l uppercase">Daily agenda</h2>
         </div>
-        {openLoop && <p className="rounded-xl bg-yellow/15 px-3 py-2 text-body-s font-bold text-yellow-ink">{openLoop}</p>}
         <QuestList quests={daily} title="Daily quests" compact />
         <QuestList quests={pillars} title="Pillar quests" compact />
       </section>
 
       <div className="today-queue"><LearningQueue adaptive={adaptive} fixed={fixed} today={today} /></div>
-      <div className="today-progress"><LayeredProgress layers={layers} countdowns={[]} className="h-full" /></div>
+      <div className="today-progress"><LayeredProgress layers={layers} countdowns={[]} week={week.map((day, index) => ({ ...day, label: WEEKDAYS_EN[index]!, isToday: day.day === today }))} className="h-full" /></div>
 
       <Card className="today-challenge flex flex-col gap-3" aria-label="Upcoming challenges">
         <div>
@@ -268,12 +269,16 @@ export default async function TodayPage() {
       </Card>
 
       <details className="today-rewards rounded-card border border-line bg-surface-1 p-4 shadow-card">
-        <summary className="flex min-h-12 cursor-pointer flex-wrap items-center justify-between gap-3">
+        <summary className="today-disclosure-summary min-h-12 cursor-pointer">
           <div>
             <Eyebrow>Rewards</Eyebrow>
             <h2 className="mt-1 font-display text-title-l uppercase">Quest Board &amp; Vault</h2>
           </div>
-          <Chip tone={board.claimed ? "purple" : board.allDone ? "lime" : "surface"}>{rewardSummary}{loot.today && !board.claimed ? " · Vault ready" : ""}</Chip>
+          <span className="flex flex-wrap items-center gap-2">
+            <Chip tone={board.claimed ? "purple" : board.allDone ? "lime" : "surface"}>{boardStatus}</Chip>
+            <Chip tone={loot.today ? "lime" : "surface"}>{vaultStatus}</Chip>
+            <DisclosureAffordance />
+          </span>
         </summary>
         <div className="mt-4 grid gap-4 md:grid-cols-2">
           <DailyBoard board={board} loot={loot} />
@@ -281,12 +286,12 @@ export default async function TodayPage() {
       </details>
 
       <details className="today-safety rounded-card border border-line bg-surface-1 p-4 shadow-card">
-        <summary className="flex min-h-12 cursor-pointer flex-wrap items-center justify-between gap-3">
+        <summary className="today-disclosure-summary min-h-12 cursor-pointer">
           <div>
             <Eyebrow>Support when needed</Eyebrow>
             <h2 className="mt-1 font-display text-title-l uppercase">Safety tools &amp; Shadow</h2>
           </div>
-          <Chip tone="surface">{shieldRows.length} Shields · Flame {flame}</Chip>
+          <span className="flex flex-wrap items-center gap-2"><Chip tone="surface">{shieldRows.length} Shields · Flame {flame}</Chip><DisclosureAffordance /></span>
         </summary>
         <div className="mt-4 grid gap-4 md:grid-cols-2">
           <DayTools shields={shieldRows.length} flame={flame} yesterday={yesterday} yesterdayPenalty={yClose?.penaltyTotal ?? 0} yesterdayShielded={!!yShield} />
@@ -303,12 +308,12 @@ export default async function TodayPage() {
       </details>
 
       <details className="today-close rounded-card border border-line bg-surface-1 p-4 shadow-card">
-        <summary className="flex min-h-12 cursor-pointer flex-wrap items-center justify-between gap-3">
+        <summary className="today-disclosure-summary min-h-12 cursor-pointer">
           <div>
             <Eyebrow>Close your day</Eyebrow>
             <h2 className="mt-1 font-display text-title-l uppercase">Check-in &amp; nightly review</h2>
           </div>
-          <Chip tone={checkin ? "lime" : "surface"}>{checkin ? "Check-in saved" : "Check-in available"}</Chip>
+          <span className="flex flex-wrap items-center gap-2"><Chip tone={checkin ? "lime" : "surface"}>{checkin ? "Check-in saved" : "Check-in available"}</Chip><DisclosureAffordance /></span>
         </summary>
         <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(18rem,0.65fr)]">
           <CheckinCard initial={checkin} today={today} />

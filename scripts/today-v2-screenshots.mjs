@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
+import { connectLocalAppDb, gameDayForAccount, localAccount, seedTodayVisualFixtures } from "./today-v2-test-fixtures.mjs";
 
 const args = process.argv.slice(2);
 const flag = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
@@ -14,7 +15,13 @@ const user = process.env.QA_USER ?? "demo";
 const password = process.env.QA_PASSWORD ?? "demo-password-123";
 const browserPath = process.env.CHROME_PATH ?? "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const themes = ["cream", "night"];
-const viewports = [390, 768, 1280].map((width) => ({ width, height: 900 }));
+const viewports = [
+  { width: 390, height: 780 },
+  { width: 390, height: 844 },
+  { width: 390, height: 900 },
+  { width: 768, height: 900 },
+  { width: 1280, height: 900 },
+];
 
 const host = new URL(base).hostname;
 if (!(host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.endsWith(".localhost"))) {
@@ -27,6 +34,10 @@ const login = await fetch(`${base}/api/auth/login`, {
   body: JSON.stringify({ username: user, password }),
 });
 if (!login.ok) throw new Error(`Login failed (${login.status}); use a seeded local QA account.`);
+
+const pool = connectLocalAppDb();
+const account = await localAccount(pool, user);
+const fixtureCleanup = await seedTodayVisualFixtures(pool, account.id, gameDayForAccount(account));
 
 const cookies = login.headers.getSetCookie().map((cookie) => {
   const [pair] = cookie.split(";");
@@ -67,13 +78,22 @@ try {
       }));
       if (layout.content > layout.viewport) failures += 1;
 
-      const file = path.join(out, tag, `today-${theme}-${viewport.width}.png`);
+      const file = path.join(out, tag, `today-${theme}-${viewport.width}x${viewport.height}.png`);
       await page.screenshot({ path: file, fullPage: true, type: "png" });
-      console.log(`${layout.content <= layout.viewport ? "ok" : "OVERFLOW"} ${file} (${layout.viewport}×${layout.height})`);
+      const primary = await page.evaluate(() => {
+        const button = document.querySelector(".today-focus button.btn-primary");
+        if (!button || button.offsetParent === null) return { visible: false, label: "missing" };
+        const rect = button.getBoundingClientRect();
+        return { visible: rect.top >= 0 && rect.bottom <= window.innerHeight, label: button.innerText.trim() };
+      });
+      console.log(`${layout.content <= layout.viewport ? "ok" : "OVERFLOW"} ${primary.visible ? "CTA-visible" : "CTA-below-fold"} ${file} (${layout.viewport}×${viewport.height}, page ${layout.height}px)`);
+      if (tag === "after" && viewport.width === 390 && !primary.visible) failures += 1;
     }
   }
 } finally {
   await browser.close();
+  await fixtureCleanup();
+  await pool.end();
 }
 
 if (failures) throw new Error(`${failures} viewport(s) have horizontal overflow.`);
