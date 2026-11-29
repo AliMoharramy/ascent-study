@@ -5,7 +5,7 @@ export default defineConfig({
   plugins: [tsconfigPaths()],
   test: {
     environment: "node",
-    include: ["src/**/*.test.ts", "scripts/**/*.test.ts", "app/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "scripts/**/*.test.ts", "scripts/**/*.test.mjs", "app/**/*.test.ts"],
     // PostgreSQL suites need a live server; they run via `npm run test:pg` (vitest.pg.config.ts).
     exclude: [
       ...configDefaults.exclude,

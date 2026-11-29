@@ -1,25 +1,4 @@
 import crypto from "node:crypto";
-import pg from "pg";
-
-const { Pool } = pg;
-
-function localHost(host) {
-  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".localhost");
-}
-
-export function connectLocalAppDb() {
-  const value = process.env.DATABASE_URL;
-  if (!value) throw new Error("DATABASE_URL is required for the disposable local Today V2 browser suite.");
-  const url = new URL(value);
-  if (!localHost(url.hostname)) throw new Error(`Refusing to modify the non-local app database at ${url.hostname}.`);
-  return new Pool({ connectionString: url.toString(), max: 2, connectionTimeoutMillis: 10_000 });
-}
-
-export async function localAccount(pool, username) {
-  const { rows } = await pool.query("SELECT id, timezone, rollover_hour FROM users WHERE username = $1 LIMIT 1", [username]);
-  if (!rows[0]) throw new Error(`Local QA account ${username} was not found in DATABASE_URL.`);
-  return rows[0];
-}
 
 export function gameDayForAccount(account, now = new Date()) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en", {
@@ -35,13 +14,22 @@ export function gameDayForAccount(account, now = new Date()) {
   return date.toISOString().slice(0, 10);
 }
 
-export async function seedTodayVisualFixtures(pool, userId, today) {
+export async function seedTodayVisualFixtures(pool, userId, today, { registerCleanup = () => {}, runId = "qa" } = {}) {
   const token = crypto.randomUUID();
-  const logId = `today-v2-r1-log-${token}`;
-  const reviewId = `today-v2-r1-review-${token}`;
-  const claimId = `today-v2-r1-claim-${token}`;
-  const rollId = `today-v2-r1-roll-${token}`;
+  const prefix = `qa-${runId.slice(0, 8)}-today-v2`;
+  const logId = `${prefix}-log-${token}`;
+  const reviewId = `${prefix}-review-${token}`;
+  const claimId = `${prefix}-claim-${token}`;
+  const rollId = `${prefix}-roll-${token}`;
   const createdAt = new Date().toISOString();
+
+  const cleanup = async () => {
+    await pool.query("DELETE FROM study_log_reviews WHERE id = $1 AND user_id = $2", [reviewId, userId]);
+    await pool.query("DELETE FROM study_logs WHERE id = $1 AND user_id = $2", [logId, userId]);
+    await pool.query("DELETE FROM board_claims WHERE id = $1 AND user_id = $2", [claimId, userId]);
+    await pool.query("DELETE FROM loot_rolls WHERE id = $1 AND user_id = $2", [rollId, userId]);
+  };
+  registerCleanup(`Today V2 synthetic fixtures (${runId})`, cleanup);
 
   await pool.query(
     `INSERT INTO study_logs
@@ -67,10 +55,5 @@ export async function seedTodayVisualFixtures(pool, userId, today) {
     await pool.query("INSERT INTO loot_rolls (id, user_id, date, result, pity_counter, created_at) VALUES ($1, $2, $3, 'codex', 0, $4)", [rollId, userId, today, createdAt]);
   }
 
-  return async () => {
-    await pool.query("DELETE FROM study_log_reviews WHERE id = $1", [reviewId]);
-    await pool.query("DELETE FROM study_logs WHERE id = $1", [logId]);
-    if (addedClaim) await pool.query("DELETE FROM board_claims WHERE id = $1", [claimId]);
-    if (addedRoll) await pool.query("DELETE FROM loot_rolls WHERE id = $1", [rollId]);
-  };
+  return cleanup;
 }

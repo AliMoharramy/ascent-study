@@ -18,6 +18,7 @@ import {
 import { FOCUS_BLOCK_MINUTES } from "@/domain/timer";
 import { gameDay } from "@/lib/time";
 import { afterLog } from "@/server/after";
+import { scopeQaClientRequestId } from "@/server/qaIsolation";
 
 export const GET = api(async ({ db, userId, req, session }) => {
   const day = gameDay(new Date(), session.user.timezone, session.user.rolloverHour);
@@ -47,6 +48,9 @@ const action = z
 
 export const POST = api(async ({ db, userId, req, session }) => {
   const b = action.parse(await body(req));
+  if (b.action === "start") {
+    (b as Record<string, unknown>).clientRequestId = scopeQaClientRequestId(req, b.clientRequestId);
+  }
   const opts = { tz: session.user.timezone, rolloverHour: session.user.rolloverHour };
   let row;
   switch (b.action) {

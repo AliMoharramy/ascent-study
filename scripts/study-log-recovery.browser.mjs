@@ -1,22 +1,12 @@
 // Browser regression for the study-log lost-response recovery path.
-// Run against a disposable local app after `scripts/smoke.mjs` creates the smoke account.
+// Requires the explicit QA isolation environment described in docs/qa-browser-isolation.md.
 import { existsSync } from "node:fs";
 import puppeteer from "puppeteer-core";
+import { parseQaArgs, withQaRun } from "./qa-isolation.mjs";
 
-const base = (process.env.SMOKE_BASE_URL ?? "http://localhost:3000").replace(/\/$/, "");
-const username = process.env.SMOKE_USER ?? "smoke";
-const password = process.env.SMOKE_PASSWORD ?? "smoke-test-password-123";
-const host = new URL(base).hostname;
-const isPrivate =
-  host === "localhost" ||
-  host === "127.0.0.1" ||
-  host === "[::1]" ||
-  host.endsWith(".localhost") ||
-  /^10\./.test(host) ||
-  /^192\.168\./.test(host) ||
-  /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-  !host.includes(".");
-if (!isPrivate) throw new Error(`Refusing to run a data-writing browser test against ${host}`);
+const invocation = parseQaArgs();
+await withQaRun({ env: invocation.env }, async (qaRun) => {
+const base = invocation.config.appBaseUrl;
 
 const executablePath =
   process.env.CHROME_PATH ??
@@ -30,6 +20,15 @@ const executablePath =
 if (!executablePath || !existsSync(executablePath))
   throw new Error("Set CHROME_PATH to a local Chrome or Edge executable");
 
+const login = await qaRun.login();
+const cookies = login.cookies;
+qaRun.registerCleanup("remove run-owned study-log browser fixtures", async (context) => {
+  const ids = [...qaRun.ownedRecordIds];
+  if (!ids.length) return;
+  await context.query("DELETE FROM study_log_reviews WHERE user_id = $1 AND study_log_id = ANY($2::text[])", [qaRun.account.id, ids]);
+  await context.query("DELETE FROM study_logs WHERE user_id = $1 AND id = ANY($2::text[])", [qaRun.account.id, ids]);
+});
+
 const browser = await puppeteer.launch({
   headless: true,
   executablePath,
@@ -37,8 +36,21 @@ const browser = await puppeteer.launch({
 });
 try {
   const page = await browser.newPage();
+  await qaRun.installBrowserGuard(page);
+  await page.setCookie(...cookies);
   await page.evaluateOnNewDocument(() => {
     const nativeFetch = window.fetch.bind(window);
+    const signedFetch = async (input, init = {}) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url, window.location.origin);
+      const method = String(init.method ?? (!(typeof input === "string" || input instanceof URL) ? input.method : "GET")).toUpperCase();
+      const headers = new Headers(!(typeof input === "string" || input instanceof URL) ? input.headers : undefined);
+      new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+      if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+        const proof = await window.__ascentQaMutationProof(method, url.pathname, url.origin);
+        for (const [name, value] of Object.entries(proof)) headers.set(name, value);
+      }
+      return nativeFetch(input, { ...init, headers });
+    };
     const storagePrefix = "study-log-recovery-browser-v1:";
     let state = {
       lostSubmissionResponse: false,
@@ -70,17 +82,18 @@ try {
       __studyLogRecoveryPersistTest: persistState,
     });
     window.fetch = async (input, init) => {
-      const url = new URL(typeof input === "string" ? input : input.url, window.location.origin);
+      const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url, window.location.origin);
       const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
       if (url.pathname === "/api/study-logs" && method === "POST") {
         const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
-        const committedResponse = await nativeFetch(input, init);
+        const committedResponse = await signedFetch(input, init);
         const committedBody = await committedResponse
           .clone()
           .json()
           .catch(() => ({}));
         state.submissionRequestIds.push(body.clientRequestId ?? "");
         state.submissionLogIds.push(committedBody?.log?.id ?? "");
+        if (committedBody?.log?.id) await window.__ascentQaTrackRecord(committedBody.log.id);
         if (!state.lostSubmissionResponse) {
           state.requestId = body.clientRequestId ?? "";
           state.originalSubmissionStatus = committedResponse.status;
@@ -139,7 +152,7 @@ try {
           { status: 503, headers: { "content-type": "application/json" } },
         );
       }
-      const response = await nativeFetch(input, init);
+      const response = await signedFetch(input, init);
       if (state.retryPostAttempted && method === "GET" && url.pathname === state.retryLogPath) {
         const detail = await response
           .clone()
@@ -152,16 +165,9 @@ try {
     };
   });
 
-  await page.goto(`${base}/login`, { waitUntil: "domcontentloaded" });
-  await page.locator("#username").fill(username);
-  await page.locator("#password").fill(password);
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: "domcontentloaded" }),
-    page.locator("form button[type=submit], form button").click(),
-  ]);
   await page.goto(`${base}/study-log`, { waitUntil: "networkidle0" });
 
-  const topic = `Recovery browser ${Date.now()}`;
+  const topic = `Recovery browser ${qaRun.config.runId.slice(0, 8)}-${Date.now()}`;
   const sourceText =
     "BROWSER_PRIVATE_SOURCE_MARKER: a stable request identity survives reload without storing these notes.";
   const studiedOn = await page.evaluate(() => document.querySelector('input[type="date"]')?.value ?? "");
@@ -294,4 +300,6 @@ try {
   );
 } finally {
   await browser.close();
+  await qaRun.checkBrowserGuards();
 }
+});
