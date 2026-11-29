@@ -189,6 +189,33 @@ function safeError(error, config) {
   return new Error(message);
 }
 
+export async function ensureTemporaryOnboarding(qaRun) {
+  const result = await qaRun.query("SELECT json, updated_at FROM kv WHERE user_id = $1 AND key = $2", [qaRun.account.id, "onboarding"]);
+  const before = result.rows[0] ?? null;
+  let value = { done: null, runs: 0 };
+  try {
+    const parsed = before ? JSON.parse(before.json) : null;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) value = parsed;
+  } catch {
+    // Match the application's fallback for malformed profile JSON, then restore the raw original row.
+  }
+  if (value.done) return false;
+
+  qaRun.registerCleanup("restore temporary QA onboarding profile", async (context) => {
+    if (before) {
+      await context.query("UPDATE kv SET json = $3, updated_at = $4 WHERE user_id = $1 AND key = $2", [
+        qaRun.account.id, "onboarding", before.json, before.updated_at,
+      ]);
+    } else {
+      await context.query("DELETE FROM kv WHERE user_id = $1 AND key = $2", [qaRun.account.id, "onboarding"]);
+    }
+  });
+  await qaRun.query("INSERT INTO kv (user_id, key, json, updated_at) VALUES ($1, $2, $3, now()) ON CONFLICT (user_id, key) DO UPDATE SET json = EXCLUDED.json, updated_at = EXCLUDED.updated_at", [
+    qaRun.account.id, "onboarding", JSON.stringify({ ...value, done: new Date().toISOString().slice(0, 10) }),
+  ]);
+  return true;
+}
+
 function assertRunOwnedSql(sql, values, accountId, trackedIds) {
   const normalized = String(sql).replace(/--[^\n]*/g, " ").replace(/\/\*[\s\S]*?\*\//g, " ");
   const bound = Array.isArray(values) ? values.flat(Infinity).map(String) : [];

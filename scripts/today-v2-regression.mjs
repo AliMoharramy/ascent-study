@@ -1,11 +1,11 @@
-// Reproducible, local-only browser regressions for Today V2.
+// Reproducible, disposable-environment browser regressions for Today V2.
 // Usage: npm run test:browser:today-v2 -- --case all
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
 import { gameDayForAccount, seedTodayVisualFixtures } from "./today-v2-test-fixtures.mjs";
-import { parseQaArgs, withQaRun } from "./qa-isolation.mjs";
+import { ensureTemporaryOnboarding, parseQaArgs, withQaRun } from "./qa-isolation.mjs";
 
 const invocation = parseQaArgs();
 const options = invocation.values;
@@ -29,6 +29,7 @@ if (captureOnly && (!captureStates || testCase !== "state-matrix")) {
 
 const pool = { query: (...args) => qaRun.query(...args), end: async () => {} };
 const account = qaRun.account;
+await ensureTemporaryOnboarding(qaRun);
 const originalRolloverHour = account.rollover_hour;
 const localHour = Number(new Intl.DateTimeFormat("en", { timeZone: account.timezone, hour: "2-digit", hourCycle: "h23" }).format(new Date()));
 // Keep disposable browser mutations on the account's current Game Day so task assertions see today's open quests.

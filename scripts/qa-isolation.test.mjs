@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   buildAttestationProof,
   buildProbeProof,
+  ensureTemporaryOnboarding,
   withQaRun,
 } from "./qa-isolation.mjs";
 
@@ -106,6 +107,53 @@ function appFetch({ appIdentity = identity(), responseMode = "valid", onRequest 
   fetchImpl.requests = requests;
   return fetchImpl;
 }
+
+describe("temporary onboarding fixture", () => {
+  it("restores the exact prior row after temporarily completing onboarding", async () => {
+    const before = { json: '{"done":null,"runs":7}', updated_at: "2024-01-02T03:04:05.000Z" };
+    const writes = [];
+    const cleanups = [];
+    const qaRun = {
+      account: { id: "qa-user-001" },
+      async query(sql, values) {
+        writes.push({ sql, values });
+        return sql.startsWith("SELECT") ? { rows: [before] } : { rows: [], rowCount: 1 };
+      },
+      registerCleanup(label, fn) { cleanups.push({ label, fn }); },
+    };
+    expect(await ensureTemporaryOnboarding(qaRun)).toBe(true);
+    expect(writes[1].sql).toContain("ON CONFLICT (user_id, key)");
+    expect(JSON.parse(writes[1].values[2])).toMatchObject({ runs: 7, done: expect.any(String) });
+    const restored = [];
+    await cleanups[0].fn({ query: async (sql, values) => restored.push({ sql, values }) });
+    expect(restored).toEqual([{
+      sql: "UPDATE kv SET json = $3, updated_at = $4 WHERE user_id = $1 AND key = $2",
+      values: ["qa-user-001", "onboarding", before.json, before.updated_at],
+    }]);
+  });
+
+  it("deletes only a newly created onboarding row and skips already completed profiles", async () => {
+    const writes = [];
+    const cleanups = [];
+    const makeRun = (row) => ({
+      account: { id: "qa-user-001" },
+      async query(sql, values) {
+        writes.push({ sql, values });
+        return sql.startsWith("SELECT") ? { rows: row ? [row] : [] } : { rows: [], rowCount: 1 };
+      },
+      registerCleanup(label, fn) { cleanups.push({ label, fn }); },
+    });
+    expect(await ensureTemporaryOnboarding(makeRun(null))).toBe(true);
+    const removed = [];
+    await cleanups[0].fn({ query: async (sql, values) => removed.push({ sql, values }) });
+    expect(removed).toEqual([{
+      sql: "DELETE FROM kv WHERE user_id = $1 AND key = $2",
+      values: ["qa-user-001", "onboarding"],
+    }]);
+    expect(await ensureTemporaryOnboarding(makeRun({ json: '{"done":"2024-01-01","runs":1}' }))).toBe(false);
+    expect(writes.filter(({ sql }) => sql.startsWith("INSERT")).length).toBe(1);
+  });
+});
 
 function mutatingRequests(fetchImpl) {
   return fetchImpl.requests.filter(({ method }) => !["GET", "HEAD"].includes(method));

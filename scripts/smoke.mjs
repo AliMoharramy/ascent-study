@@ -1,5 +1,5 @@
 // HTTP smoke test against an explicitly attested disposable QA environment.
-import { parseQaArgs, withQaRun } from "./qa-isolation.mjs";
+import { ensureTemporaryOnboarding, parseQaArgs, withQaRun } from "./qa-isolation.mjs";
 
 const invocation = parseQaArgs();
 await withQaRun({ env: invocation.env }, async (qaRun) => {
@@ -61,30 +61,7 @@ function check(name, ok, detail = "") {
 
 // Provisioning is excluded; page checks need onboarding complete, so preserve and restore this profile key.
 check("QA login", login.cookies.some(({ name }) => name === "ascent_session"), "verified account and environment");
-const onboardingRows = await qaRun.query("SELECT json, updated_at FROM kv WHERE user_id = $1 AND key = $2", [qaRun.account.id, "onboarding"]);
-const onboardingBefore = onboardingRows.rows[0] ?? null;
-let onboardingValue = { done: null, runs: 0 };
-try {
-  const parsed = onboardingBefore ? JSON.parse(onboardingBefore.json) : null;
-  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) onboardingValue = parsed;
-} catch {
-  // Match the application's fallback for malformed profile JSON, then restore the raw original row.
-}
-if (!onboardingValue.done) {
-  qaRun.registerCleanup("restore QA smoke onboarding profile", async (context) => {
-    if (onboardingBefore) {
-      await context.query("UPDATE kv SET json = $3, updated_at = $4 WHERE user_id = $1 AND key = $2", [
-        qaRun.account.id, "onboarding", onboardingBefore.json, onboardingBefore.updated_at,
-      ]);
-    } else {
-      await context.query("DELETE FROM kv WHERE user_id = $1 AND key = $2", [qaRun.account.id, "onboarding"]);
-    }
-  });
-  await qaRun.query("INSERT INTO kv (user_id, key, json, updated_at) VALUES ($1, $2, $3, now()) ON CONFLICT (user_id, key) DO UPDATE SET json = EXCLUDED.json, updated_at = EXCLUDED.updated_at", [
-    qaRun.account.id, "onboarding", JSON.stringify({ ...onboardingValue, done: new Date().toISOString().slice(0, 10) }),
-  ]);
-  check("temporary onboarding profile enabled", true, "scoped to the dedicated QA account");
-}
+if (await ensureTemporaryOnboarding(qaRun)) check("temporary onboarding profile enabled", true, "scoped to the dedicated QA account");
 
 // 2) every page must render (no 5xx, no redirect loop to /login)
 const pages = ["/today", "/plan", "/map", "/courses", "/study-log", "/deck", "/forge", "/habits", "/ideas", "/life", "/rest", "/review",
