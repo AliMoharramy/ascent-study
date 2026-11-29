@@ -160,7 +160,78 @@ describe("Today next best action", () => {
             targets: { seed: 2, standard: 45, stretch: 60 },
           }),
         }),
-      expected: ["core-stretch", "unfinished-core", "focus-start"],
+      expected: ["core-stretch", "optional-core-stretch", "focus-start"],
+    },
+    {
+      name: "Baseline keeps Core logging guidance ahead of optional Stretch",
+      input: () =>
+        context({
+          modes: known({ restDay: false, baseline: true, finalAscent: false }),
+          core: known({
+            state: "eligible",
+            tierDone: "standard",
+            progress: 45,
+            targets: { seed: 2, standard: 45, stretch: 60 },
+          }),
+          priorities: known({ actionable: 1, comeback: true }),
+        }),
+      expected: ["baseline-core", "baseline-observe", "focus-start"],
+    },
+    {
+      name: "Rest Day takes precedence over optional Stretch",
+      input: () =>
+        context({
+          modes: known({ restDay: true, baseline: false, finalAscent: false }),
+          core: known({
+            state: "eligible",
+            tierDone: "standard",
+            progress: 45,
+            targets: { seed: 2, standard: 45, stretch: 60 },
+          }),
+        }),
+      expected: ["rest-day", "rest-day-optional", "mini-run"],
+    },
+    {
+      name: "Final Ascent keeps its review-only kit ahead of optional Stretch",
+      input: () =>
+        context({
+          modes: known({ restDay: false, baseline: false, finalAscent: true }),
+          core: known({
+            state: "eligible",
+            tierDone: "standard",
+            progress: 45,
+            targets: { seed: 2, standard: 45, stretch: 60 },
+          }),
+        }),
+      expected: ["final-kit", "final-ascent", "final-kit"],
+    },
+    {
+      name: "unfinished primary priorities outrank optional Core Stretch",
+      input: () =>
+        context({
+          core: known({
+            state: "eligible",
+            tierDone: "standard",
+            progress: 45,
+            targets: { seed: 2, standard: 45, stretch: 60 },
+          }),
+          priorities: known({ actionable: 1, comeback: false }),
+        }),
+      expected: ["daily-priorities", "remaining-priorities", "daily-agenda"],
+    },
+    {
+      name: "an available Comeback outranks optional Core Stretch",
+      input: () =>
+        context({
+          core: known({
+            state: "eligible",
+            tierDone: "standard",
+            progress: 45,
+            targets: { seed: 2, standard: 45, stretch: 60 },
+          }),
+          priorities: known({ actionable: 1, comeback: true }),
+        }),
+      expected: ["comeback", "comeback-quest", "daily-agenda"],
     },
     {
       name: "a Stretch Core is no longer unfinished",
@@ -280,6 +351,42 @@ describe("Today next best action", () => {
       }),
     );
     expect([result.actionId, result.target]).toEqual([actionId, target]);
+    expect(result.description).toContain(`Recorded session: ${kind[0]!.toUpperCase()}${kind.slice(1)} · 7 min recorded.`);
+  });
+
+  it("uses the persisted focus kind and duration in completion feedback", () => {
+    const result = resolveTodayRecommendation(
+      context({
+        core: known({ state: "none" }),
+        completion: {
+          sessionId: "session-tests",
+          kind: "tests",
+          gameDay: "2026-11-28",
+          minutes: 25,
+          taskAutoCompleted: false,
+        },
+      }),
+    );
+
+    expect(result.description).toContain("Tests · 25 min recorded.");
+    expect(result.description).not.toMatch(/task.{0,20}complet/i);
+  });
+
+  it("mentions task completion only when the receipt confirms it", () => {
+    const result = resolveTodayRecommendation(
+      context({
+        core: known({ state: "none" }),
+        completion: {
+          sessionId: "session-video",
+          kind: "video",
+          gameDay: "2026-11-28",
+          minutes: 7,
+          taskAutoCompleted: true,
+        },
+      }),
+    );
+
+    expect(result.description).toContain("Linked task marked complete.");
   });
 
   it("uses the last six elapsed hours before the configured Game Day rollover", () => {

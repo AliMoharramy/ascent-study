@@ -6,6 +6,13 @@ import { DisclosureAffordance } from "@/ui/DisclosureAffordance";
 const TIERS = ["seed", "standard", "stretch"] as const;
 const LABELS = { seed: "Seed", standard: "Standard", stretch: "Stretch" } as const;
 
+function tierStatus(core: CoreQuest): string {
+  if (core.tierDone === "stretch") return "Stretch bonus achieved";
+  if (core.tierDone === "standard") return "Standard primary target achieved";
+  if (core.tierDone === "seed") return "Seed minimum achieved";
+  return core.progress > 0 ? "In progress · Seed minimum next" : "Not started · Seed minimum";
+}
+
 export function CoreMission({ core }: { core: CoreQuest | null }) {
   if (!core) {
     return (
@@ -29,7 +36,7 @@ export function CoreMission({ core }: { core: CoreQuest | null }) {
           <h2 className="mt-1 break-words font-display text-title-l uppercase leading-tight" dir="auto">{core.title}</h2>
         </div>
         <span className="chip shrink-0 bg-on-color/10 text-on-color">
-          {core.tierDone ? `${LABELS[core.tierDone]} reached` : "In progress"}
+          {tierStatus(core)}
         </span>
       </div>
 
@@ -56,7 +63,7 @@ export function CoreMission({ core }: { core: CoreQuest | null }) {
             </li>
           ))}
         </ol>
-        <p className="mt-2 text-caption font-bold opacity-75">Seed keeps the day counted · Standard keeps your Flame · Stretch is an extra challenge.</p>
+        <p className="mt-2 text-caption font-bold opacity-75">Seed is the minimum · Standard is the primary target · Stretch is an optional bonus challenge.</p>
       </details>
     </Card>
   );

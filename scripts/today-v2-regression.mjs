@@ -35,7 +35,8 @@ const pool = connectLocalAppDb();
 const account = await localAccount(pool, user);
 const originalRolloverHour = account.rollover_hour;
 const localHour = Number(new Intl.DateTimeFormat("en", { timeZone: account.timezone, hour: "2-digit", hourCycle: "h23" }).format(new Date()));
-const testRolloverHour = (localHour + 16) % 24;
+// Keep disposable browser mutations on the account's current Game Day so task assertions see today's open quests.
+const testRolloverHour = Math.max(0, localHour - 1);
 await pool.query("UPDATE users SET rollover_hour = $2 WHERE id = $1", [account.id, testRolloverHour]);
 account.rollover_hour = testRolloverHour;
 const today = gameDayForAccount(account);
@@ -90,9 +91,11 @@ try {
 }
 let rscRequests = 0;
 let focusGetRequests = 0;
+let focusPostRequests = 0;
 first.on("request", (request) => {
   if (new URL(request.url()).searchParams.has("_rsc")) rscRequests += 1;
   if (request.method() === "GET" && new URL(request.url()).pathname === "/api/focus") focusGetRequests += 1;
+  if (request.method() === "POST" && new URL(request.url()).pathname === "/api/focus") focusPostRequests += 1;
 });
 
 async function request(page, path, body) {
@@ -294,7 +297,389 @@ async function verifyFocusSync() {
   console.log("PASS F01 delayed poll cannot overwrite a newer local session action.");
 }
 
+async function verifySessionMutationIdentity() {
+  assert.equal((await focusState(second)).session, null, "session-identity checks start with no open session");
+  for (const operation of ["pause", "resume", "stop", "discard", "idle"]) {
+    const staleStart = await request(second, "/api/focus", {
+      action: "start",
+      kind: "video",
+      clientRequestId: `today-v2-stale-${operation}-${crypto.randomUUID()}`,
+    });
+    assert.equal(staleStart.ok, true, `session A starts before stale ${operation}`);
+    const staleSessionId = staleStart.payload.session.id;
+    const discardOld = await request(second, "/api/focus", {
+      action: "discard",
+      expectedSessionId: staleSessionId,
+    });
+    assert.equal(discardOld.ok, true, `session A is removed before stale ${operation}`);
+
+    const replacementStart = await request(second, "/api/focus", {
+      action: "start",
+      kind: "tests",
+      taskSource: "Courses",
+      taskId: `today-v2-replacement-${operation}`,
+      taskTitle: `Replacement for ${operation}`,
+      clientRequestId: `today-v2-replacement-${operation}-${crypto.randomUUID()}`,
+    });
+    assert.equal(replacementStart.ok, true, `replacement session B starts before stale ${operation}`);
+    const replacementId = replacementStart.payload.session.id;
+    let expectedStatus = "running";
+    if (operation === "resume") {
+      const paused = await request(second, "/api/focus", {
+        action: "pause",
+        expectedSessionId: replacementId,
+      });
+      assert.equal(paused.payload.session?.status, "paused", "replacement B is paused for the stale resume check");
+      expectedStatus = "paused";
+    }
+
+    const stale = await request(first, "/api/focus", {
+      action: operation,
+      expectedSessionId: staleSessionId,
+    });
+    assert.equal(stale.status, 409, `stale ${operation} fails with a session conflict`);
+    assert.equal(stale.payload.error?.code, "conflict", `stale ${operation} exposes a clear conflict code`);
+    const current = await focusState(first);
+    assert.equal(current.session?.id, replacementId, `stale ${operation} leaves replacement B open`);
+    assert.equal(current.session?.status, expectedStatus, `stale ${operation} leaves B's ${expectedStatus} state unchanged`);
+    assert.equal(current.session?.taskTitle, `Replacement for ${operation}`, `stale ${operation} preserves B's task association`);
+
+    const cleanup = await request(second, "/api/focus", {
+      action: "discard",
+      expectedSessionId: replacementId,
+    });
+    assert.equal(cleanup.ok, true, `replacement B is cleaned up after stale ${operation}`);
+  }
+  console.log("PASS F02 pause, resume, stop, discard and idle mutations are atomically bound to the expected session ID.");
+}
+
+async function verifyDelayedReconciliationAndHandoff() {
+  const cookieHeader = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
+  const visit = async (mode) => {
+    await first.goto(`${base}/${mode === "focus" ? "focus" : "today"}`, { waitUntil: "networkidle0" });
+    assert.equal((await focusState(first)).session, null, `${mode} reconciliation starts idle`);
+    if (mode === "focus") await first.click("main button.btn-primary");
+    else await first.click("#focus-start");
+    await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+    const sessionA = (await focusState(first)).session;
+    assert.ok(sessionA?.id, `${mode} session A has a persisted identity`);
+
+    let heldReconcile = null;
+    let heldReconcileBody = null;
+    let resolveHeld;
+    const held = new Promise((resolve) => { resolveHeld = resolve; });
+    let forwardedStopCount = 0;
+    await first.setRequestInterception(true);
+    const interceptor = async (intercepted) => {
+      const url = new URL(intercepted.url());
+      if (intercepted.method() === "POST" && url.pathname === "/api/focus") {
+        let payload;
+        try { payload = JSON.parse(intercepted.postData() ?? "{}"); } catch { payload = {}; }
+        if (payload.action === "stop" && forwardedStopCount === 0) {
+          forwardedStopCount += 1;
+          assert.equal(payload.expectedSessionId, sessionA.id, `${mode} stop binds to session A`);
+          const forwarded = await fetch(`${base}/api/focus`, {
+            method: "POST",
+            headers: { cookie: cookieHeader, "x-csrf-token": csrf, "content-type": "application/json" },
+            body: intercepted.postData(),
+          });
+          assert.equal(forwarded.status, 200, `${mode} stop reaches the server once`);
+          const forwardedResult = await forwarded.json();
+          assert.equal(forwardedResult.completion?.sessionId, sessionA.id, `${mode} server mutation persists A before its response is lost`);
+          await intercepted.respond({
+            status: 503,
+            contentType: "application/json",
+            body: JSON.stringify({ error: { code: "ambiguous-response", message: "Simulated lost stop response" } }),
+          });
+          return;
+        }
+      }
+      if (
+        intercepted.method() === "GET" &&
+        url.pathname === "/api/focus" &&
+        url.searchParams.get("sessionId") === sessionA.id
+      ) {
+        const response = await fetch(intercepted.url(), { headers: { cookie: cookieHeader } });
+        heldReconcileBody = await response.text();
+        heldReconcile = intercepted;
+        resolveHeld();
+        return;
+      }
+      await intercepted.continue();
+    };
+    first.on("request", interceptor);
+    try {
+      if (mode === "focus") await first.click("main button.btn-ghost");
+      else await first.click('.today-focus section[aria-label="Focus session"] button.btn-ghost');
+      await Promise.race([held, new Promise((_, reject) => setTimeout(() => reject(new Error(`${mode} exact-session reconciliation was not intercepted`)), 5_000))]);
+      assert.ok(heldReconcile && heldReconcileBody, `${mode} holds an exact-session response created before replacement B`);
+
+      const replacement = await request(second, "/api/focus", {
+        action: "start",
+        kind: "review",
+        taskSource: "Courses",
+        taskId: `today-v2-${mode}-replacement`,
+        taskTitle: `${mode} replacement session B`,
+        clientRequestId: `today-v2-${mode}-replacement-${crypto.randomUUID()}`,
+      });
+      assert.equal(replacement.ok, true, `${mode} replacement B starts while A's reconciliation is delayed`);
+      const replacementId = replacement.payload.session.id;
+      await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await first.waitForFunction((mode) => {
+        const text = mode === "focus"
+          ? document.querySelector("main")?.innerText ?? ""
+          : document.querySelector(".today-focus")?.innerText ?? "";
+        return text.includes(`${mode} replacement session B`);
+      }, { timeout: 8_000 }, mode);
+
+      await heldReconcile.respond({ status: 200, contentType: "application/json", body: heldReconcileBody });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const rendered = mode === "focus"
+        ? await first.$eval("main", (element) => element.innerText)
+        : await first.$eval(".today-focus", (element) => element.innerText);
+      assert.ok(rendered.includes(`${mode} replacement session B`), `${mode} delayed A receipt cannot replace B in the rendered timer`);
+      assert.equal(
+        await first.$('[data-reason-code="confirmed-focus-completion"]'),
+        null,
+        `${mode} delayed A receipt cannot open completion guidance over B`,
+      );
+      assert.equal(forwardedStopCount, 1, `${mode} ambiguous stop is not automatically replayed`);
+      assert.equal((await focusState(first)).session?.id, replacementId, `${mode} server still owns B after stale reconciliation`);
+      await request(second, "/api/focus", { action: "discard", expectedSessionId: replacementId });
+    } finally {
+      first.off("request", interceptor);
+      await first.setRequestInterception(false).catch(() => undefined);
+    }
+  };
+
+  await visit("focus");
+  await visit("today");
+
+  await first.goto(`${base}/focus`, { waitUntil: "networkidle0" });
+  await first.click("main button.btn-primary");
+  await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+  let heldTodayRoute = null;
+  let resolveTodayRoute;
+  const todayRouteHeld = new Promise((resolve) => { resolveTodayRoute = resolve; });
+  await first.setRequestInterception(true);
+  const routeInterceptor = async (intercepted) => {
+    const url = new URL(intercepted.url());
+    if (intercepted.method() === "GET" && url.pathname === "/today" && url.searchParams.has("_rsc")) {
+      heldTodayRoute = intercepted;
+      resolveTodayRoute();
+      return;
+    }
+    await intercepted.continue();
+  };
+  first.on("request", routeInterceptor);
+  try {
+    await first.click("main button.btn-ghost");
+    await Promise.race([todayRouteHeld, new Promise((_, reject) => setTimeout(() => reject(new Error("fullscreen Today hydration was not intercepted")), 5_000))]);
+    const replacement = await request(second, "/api/focus", {
+      action: "start",
+      kind: "tests",
+      taskSource: "Courses",
+      taskId: "today-v2-handoff-replacement",
+      taskTitle: "Hydrated replacement session B",
+      clientRequestId: `today-v2-handoff-replacement-${crypto.randomUUID()}`,
+    });
+    assert.equal(replacement.ok, true, "replacement B starts before the fullscreen receipt destination hydrates");
+    await heldTodayRoute.continue();
+    await first.waitForFunction(async () =>
+      location.pathname === "/today" &&
+      (await (await fetch("/api/focus")).json()).session?.taskTitle === "Hydrated replacement session B",
+    { timeout: 10_000 });
+    await first.waitForFunction(() =>
+      document.querySelector(".today-focus")?.innerText.includes("Hydrated replacement session B"),
+    { timeout: 5_000 });
+    assert.equal(await first.$('.today-focus [data-reason-code="confirmed-focus-completion"]'), null, "handoff receipt A is ignored during Today hydration with active B");
+    assert.equal((await focusState(first)).session?.id, replacement.payload.session.id, "Today hydration preserves B's server-owned identity");
+    await request(second, "/api/focus", { action: "discard", expectedSessionId: replacement.payload.session.id });
+  } finally {
+    first.off("request", routeInterceptor);
+    await first.setRequestInterception(false).catch(() => undefined);
+  }
+  console.log("PASS F01 controlled exact-session delays in Today and FocusMode, ambiguous stop without replay, and fullscreen handoff during replacement-session hydration.");
+}
+
+async function verifyPrimaryTaskProjection() {
+  const original = await pool.query(
+    "SELECT id, tier_done FROM quests WHERE user_id = $1 AND date = $2 AND status = 'open'",
+    [account.id, today],
+  );
+  assert.ok(original.rowCount > 0, "the local Today fixture includes open primary quests");
+  try {
+    await pool.query(
+      "UPDATE quests SET tier_done = 'standard' WHERE user_id = $1 AND date = $2 AND status = 'open'",
+      [account.id, today],
+    );
+    await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
+    await first.$eval(".today-close", (element) => { element.open = true; });
+    const count = await first.$eval(".today-close dl", (list) => {
+      const row = [...list.querySelectorAll("div")].find((element) => element.querySelector("dt")?.textContent.trim() === "Primary tasks remaining");
+      return Number(row?.querySelector("dd")?.textContent.trim());
+    });
+    assert.equal(count, 0, "Standard-achieved work is excluded from the remaining primary-task count");
+    assert.match(await first.$eval(".today-close", (element) => element.innerText), /Primary tasks remaining\s+0/);
+    await first.$eval(".today-core details", (element) => { element.open = true; }).catch(() => undefined);
+    const coreStatus = await first.$eval(".today-core", (element) => element.innerText);
+    if (!/No Core mission today/i.test(coreStatus)) {
+      assert.match(coreStatus, /Standard primary target achieved/, "Core Standard is labeled as the primary target");
+      assert.match(coreStatus, /Stretch is an optional bonus/, "Core Stretch is labeled as optional bonus work");
+    }
+  } finally {
+    for (const row of original.rows) {
+      await pool.query("UPDATE quests SET tier_done = $2 WHERE id = $1", [row.id, row.tier_done]);
+    }
+    await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
+  }
+  console.log("PASS F04 Today projection labels the primary target and excludes Standard-complete work from remaining tasks.");
+}
+
+async function verifyDelayedAutomaticCompletion() {
+  const cookieHeader = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
+  for (const mode of ["focus", "today"]) {
+    await first.goto(`${base}/${mode === "focus" ? "focus" : "today"}`, { waitUntil: "networkidle0" });
+    assert.equal((await focusState(first)).session, null, `${mode} automatic completion starts idle`);
+    if (mode === "focus") await first.click("main button.btn-primary");
+    else await first.click("#focus-start");
+    await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+    const sessionA = (await focusState(first)).session;
+    await pool.query(
+      "UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2 AND status = 'running'",
+      [sessionA.id, account.id],
+    );
+    let heldBlockResponse = null;
+    let heldBlockBody = null;
+    let resolveBlock;
+    const blockHeld = new Promise((resolve) => { resolveBlock = resolve; });
+    let blockRequestCount = 0;
+    await first.setRequestInterception(true);
+    const interceptor = async (intercepted) => {
+      const url = new URL(intercepted.url());
+      if (intercepted.method() === "POST" && url.pathname === "/api/focus") {
+        let payload;
+        try { payload = JSON.parse(intercepted.postData() ?? "{}"); } catch { payload = {}; }
+        if (payload.action === "complete-block") {
+          blockRequestCount += 1;
+          assert.equal(payload.sessionId, sessionA.id, `${mode} automatic block completion targets session A`);
+          const forwarded = await fetch(`${base}/api/focus`, {
+            method: "POST",
+            headers: { cookie: cookieHeader, "x-csrf-token": csrf, "content-type": "application/json" },
+            body: intercepted.postData(),
+          });
+          assert.equal(forwarded.status, 200, `${mode} automatic block is persisted before its response is delayed`);
+          heldBlockBody = await forwarded.text();
+          assert.equal(JSON.parse(heldBlockBody).completion?.sessionId, sessionA.id, `${mode} response carries A's authoritative receipt`);
+          heldBlockResponse = intercepted;
+          resolveBlock();
+          return;
+        }
+      }
+      await intercepted.continue();
+    };
+    first.on("request", interceptor);
+    try {
+      await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await Promise.race([blockHeld, new Promise((_, reject) => setTimeout(() => reject(new Error(`${mode} automatic block request was not intercepted`)), 8_000))]);
+      const replacement = await request(second, "/api/focus", {
+        action: "start",
+        kind: "review",
+        taskTitle: `${mode} replacement after block completion`,
+        clientRequestId: `today-v2-${mode}-block-replacement-${crypto.randomUUID()}`,
+      });
+      assert.equal(replacement.ok, true, `${mode} replacement B starts after A is persisted complete`);
+      const replacementId = replacement.payload.session.id;
+      await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await first.waitForFunction((mode) => {
+        const text = mode === "focus"
+          ? document.querySelector("main")?.innerText ?? ""
+          : document.querySelector(".today-focus")?.innerText ?? "";
+        return text.includes(`${mode} replacement after block completion`);
+      }, { timeout: 8_000 }, mode);
+
+      await heldBlockResponse.respond({ status: 200, contentType: "application/json", body: heldBlockBody });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const rendered = mode === "focus"
+        ? await first.$eval("main", (element) => element.innerText)
+        : await first.$eval(".today-focus", (element) => element.innerText);
+      assert.ok(rendered.includes(`${mode} replacement after block completion`), `${mode} delayed completion response preserves B in the rendered timer`);
+      assert.equal(await first.$('[data-reason-code="confirmed-focus-completion"]'), null, `${mode} delayed completion receipt cannot replace B`);
+      assert.equal(blockRequestCount, 1, `${mode} sends the automatic completion mutation once`);
+      assert.equal((await focusState(first)).session?.id, replacementId, `${mode} persisted B remains active`);
+      await request(second, "/api/focus", { action: "discard", expectedSessionId: replacementId });
+    } finally {
+      first.off("request", interceptor);
+      await first.setRequestInterception(false).catch(() => undefined);
+    }
+  }
+  console.log("PASS F01 delayed automatic block-completion receipts cannot overwrite replacement sessions in Today or FocusMode.");
+}
+
+async function verifyLongBilingualTextStress() {
+  await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
+  if (!originalTheme) originalTheme = await first.evaluate(async () => (await fetch("/api/prefs")).json());
+  const longTitle = "مرور آزمون‌های مهم و برنامه‌ریزی جلسه مطالعه برای فردا · English assessment preparation, review strategy, and a carefully planned focus session across several demanding topics.";
+  assert.ok(longTitle.length <= 200, "bilingual text stays within the persisted task-title limit");
+  const started = await request(second, "/api/focus", {
+    action: "start",
+    kind: "video",
+    taskTitle: longTitle,
+    clientRequestId: `today-v2-bilingual-${crypto.randomUUID()}`,
+  });
+  assert.equal(started.ok, true, "the bilingual focus task starts on the local demo account");
+  const sessionId = started.payload.session.id;
+  try {
+    for (const theme of ["cream", "night"]) {
+      const themeResult = await first.evaluate(async ({ csrfToken, theme }) => {
+        const response = await fetch("/api/prefs", {
+          method: "PATCH",
+          headers: { "content-type": "application/json", "x-csrf-token": csrfToken },
+          body: JSON.stringify({ theme }),
+        });
+        return response.ok;
+      }, { csrfToken: csrf, theme });
+      assert.equal(themeResult, true, `${theme} theme is applied for the text stress case`);
+      for (const width of [360, 390]) {
+        await first.setViewport({ width, height: 844, deviceScaleFactor: 1 });
+        await first.reload({ waitUntil: "networkidle0" });
+        const layout = await first.evaluate(() => {
+          const focus = document.querySelector(".today-focus");
+          const title = focus?.querySelector('section[aria-label="Focus session"] p[dir="auto"]');
+          const pause = [...(focus?.querySelectorAll("button") ?? [])].find((button) => button.textContent.includes("Pause"));
+          return {
+            noOverflow: document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+            taskText: title?.innerText ?? "",
+            pauseExists: !!pause,
+            pauseWidth: pause?.getBoundingClientRect().width ?? 0,
+          };
+        });
+        assert.equal(layout.noOverflow, true, `${theme} has no horizontal overflow at ${width}px`);
+        assert.ok(layout.taskText.includes("English assessment preparation"), `${theme} preserves long bilingual task text at ${width}px`);
+        assert.equal(layout.pauseExists, true, `${theme} keeps the focus action available at ${width}px`);
+        assert.ok(layout.pauseWidth > 0, `${theme} renders the Pause action at ${width}px`);
+      }
+    }
+  } finally {
+    await request(second, "/api/focus", { action: "discard", expectedSessionId: sessionId });
+    await first.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
+    await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
+  }
+  console.log("PASS F04 bilingual Persian/English task text in Cream and Night at 360px and 390px.");
+}
+
 async function verifyContextualRecommendations() {
+  if (captureContextual) {
+    if (!originalTheme) originalTheme = await first.evaluate(async () => (await fetch("/api/prefs")).json());
+    await first.evaluate(async (csrfToken) => {
+      await fetch("/api/prefs", {
+        method: "PATCH",
+        headers: { "content-type": "application/json", "x-csrf-token": csrfToken },
+        body: JSON.stringify({ theme: "cream" }),
+      });
+    }, csrf);
+    await first.reload({ waitUntil: "networkidle0" });
+  }
   const cases = [
     ["video", "post-learning"],
     ["tests", "post-tests"],
@@ -308,6 +693,7 @@ async function verifyContextualRecommendations() {
     (element) => element.getAttribute("data-action-id"),
   ).catch(() => null);
   const startFromToday = async (kind) => {
+    await first.waitForSelector("#focus-start", { timeout: 5_000 });
     await first.evaluate((selectedKind) => {
       const details = document.querySelector(".today-focus details");
       if (details) details.open = true;
@@ -330,7 +716,7 @@ async function verifyContextualRecommendations() {
 
   assert.equal((await focusState(first)).session, null, "contextual completion checks start with an idle session");
   for (const [kind, expectedAction] of cases) {
-    await startFromToday(kind);
+    const started = await startFromToday(kind);
     await first.evaluate(() => {
       const button = [...document.querySelectorAll(".today-focus button")]
         .find((candidate) => candidate.textContent.trim().startsWith("Finish"));
@@ -342,7 +728,10 @@ async function verifyContextualRecommendations() {
     assert.equal((await first.$$(`.today-focus [data-action-id='${expectedAction}']`)).length, 1, `${kind} completion is shown once`);
     if (kind === "video") {
       const actionText = await first.$eval(`.today-focus [data-action-id='${expectedAction}']`, (element) => element.textContent ?? "");
-      assert.match(actionText, /session was saved/i, "the suggestion follows a persisted completion receipt");
+      const receipt = (await request(first, `/api/focus?sessionId=${encodeURIComponent(started.id)}`)).payload.completion;
+      assert.equal(receipt?.sessionId, started.id, "the suggestion follows the exact persisted completion receipt");
+      assert.ok(actionText.includes(`Recorded session: Video · ${receipt.minutes} min recorded.`), "the suggestion reports the persisted kind and duration");
+      assert.equal(actionText.includes("Linked task marked complete."), receipt.taskAutoCompleted, "the suggestion reports linked-task completion only when persisted");
       await captureContextualState("completion-video-desktop");
       await first.setViewport({ width: 390, height: 844, deviceScaleFactor: 1 });
       const mobileLayout = await first.evaluate(() => ({
@@ -526,6 +915,212 @@ async function verifyKeyboardAndQuickActions() {
   console.log("PASS F02/F06/F07 keyboard disclosure, focus controls, Quick Actions, draft recovery, manual dialog and week detail.");
 }
 
+async function focusByText(page, selector, text) {
+  const found = await page.evaluate(({ selector, text }) => {
+    const element = [...document.querySelectorAll(selector)].find((candidate) => candidate.textContent.trim().toLowerCase() === text.toLowerCase());
+    element?.focus();
+    return !!element;
+  }, { selector, text });
+  assert.equal(found, true, `the ${text} control exists and receives keyboard focus`);
+}
+
+async function keyActivation(page, key) {
+  await page.evaluate((code) => {
+    window.__focusKeyPrevented = null;
+    window.addEventListener("keydown", (event) => {
+      if (event.code === code) window.__focusKeyPrevented = event.defaultPrevented;
+    }, { once: true });
+  }, key === "Space" ? "Space" : key);
+  const before = focusPostRequests;
+  await page.keyboard.press(key);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  return {
+    defaultPrevented: await page.evaluate(() => window.__focusKeyPrevented),
+    postCount: focusPostRequests - before,
+  };
+}
+
+async function verifyFullscreenKeyboard() {
+  await first.goto(`${base}/focus`, { waitUntil: "networkidle0" });
+  assert.equal((await focusState(first)).session, null, "fullscreen keyboard checks start idle");
+
+  await focusByText(first, 'main [role="group"][aria-label="Session type"] button', "Tests");
+  const selectedKind = await keyActivation(first, "Space");
+  assert.equal(selectedKind.defaultPrevented, false, "the global Space shortcut leaves native session-kind activation available");
+  assert.equal(selectedKind.postCount, 0, "selecting a focus kind does not start a session");
+  assert.equal(await first.$eval('main [role="group"][aria-label="Session type"] button[aria-pressed="true"]', (element) => element.textContent.trim()), "Tests");
+  assert.equal((await focusState(first)).session, null, "the Tests selector cannot trigger global Start");
+
+  const start = await first.$eval("main button.btn-primary", (element) => { element.focus(); return element.textContent.trim(); });
+  assert.match(start, /Start/);
+  const started = await keyActivation(first, "Space");
+  await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+  assert.equal(started.defaultPrevented, false, "focused Start uses native Space activation");
+  assert.equal(started.postCount, 1, "focused Start sends one focus mutation");
+
+  await focusByText(first, "main button.btn-primary", "Pause");
+  const paused = await keyActivation(first, "Space");
+  await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "paused", { timeout: 5_000 });
+  assert.equal(paused.defaultPrevented, false, "focused Pause uses native Space activation");
+  assert.equal(paused.postCount, 1, "focused Pause sends one focus mutation");
+
+  await focusByText(first, "main button.btn-primary", "Resume");
+  const resumed = await keyActivation(first, "Space");
+  await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+  assert.equal(resumed.defaultPrevented, false, "focused Resume uses native Space activation");
+  assert.equal(resumed.postCount, 1, "focused Resume sends one focus mutation");
+
+  let heldPause = null;
+  let resolvePause;
+  const pauseHeld = new Promise((resolve) => { resolvePause = resolve; });
+  await first.setRequestInterception(true);
+  const holdPause = async (intercepted) => {
+    const url = new URL(intercepted.url());
+    if (intercepted.method() === "POST" && url.pathname === "/api/focus") {
+      let payload;
+      try { payload = JSON.parse(intercepted.postData() ?? "{}"); } catch { payload = {}; }
+      if (payload.action === "pause" && !heldPause) {
+        heldPause = intercepted;
+        resolvePause();
+        return;
+      }
+    }
+    await intercepted.continue();
+  };
+  first.on("request", holdPause);
+  try {
+    const beforeRepeatedSpace = focusPostRequests;
+    await first.evaluate(() => { document.body.tabIndex = -1; document.body.focus(); });
+    await first.keyboard.press("Space");
+    await Promise.race([pauseHeld, new Promise((_, reject) => setTimeout(() => reject(new Error("the first global Space action was not held")), 3_000))]);
+    await first.keyboard.press("Space");
+    assert.equal(focusPostRequests - beforeRepeatedSpace, 1, "a repeated global Space cannot start an overlapping focus mutation");
+    await heldPause.continue();
+    await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "paused", { timeout: 5_000 });
+  } finally {
+    first.off("request", holdPause);
+    await first.setRequestInterception(false).catch(() => undefined);
+  }
+  await focusByText(first, "main button.btn-primary", "Resume");
+  await keyActivation(first, "Space");
+  await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+
+  await focusByText(first, "main button.btn-ghost", "Finish");
+  const finished = await keyActivation(first, "Space");
+  await first.waitForFunction(() => location.pathname === "/today", { timeout: 8_000 });
+  await first.waitForSelector('.today-focus [data-reason-code="confirmed-focus-completion"]', { timeout: 5_000 });
+  assert.equal(finished.defaultPrevented, false, "focused Finish uses native Space activation");
+  assert.equal(finished.postCount, 1, "focused Finish sends one focus mutation");
+  assert.equal((await focusState(first)).session, null, "Finish leaves the persisted session ended");
+
+  await focusByText(first, '.today-focus [aria-label="Archie recommendation"] button', "Dismiss");
+  const dismissed = await keyActivation(first, "Space");
+  await first.waitForFunction(() => !document.querySelector('.today-focus [data-reason-code="confirmed-focus-completion"]'), { timeout: 3_000 });
+  assert.equal(dismissed.defaultPrevented, false, "completion Dismiss uses native Space activation");
+  assert.equal(dismissed.postCount, 0, "dismissing a completion does not mutate focus state");
+
+  await first.goto(`${base}/focus`, { waitUntil: "networkidle0" });
+  await first.evaluate(() => {
+    const dialog = document.createElement("dialog");
+    dialog.id = "r1-focus-keyboard-dialog";
+    const button = document.createElement("button");
+    button.textContent = "Dialog action";
+    dialog.append(button);
+    document.body.append(dialog);
+    dialog.showModal();
+    button.focus();
+  });
+  const dialogAction = await keyActivation(first, "Space");
+  assert.equal(dialogAction.defaultPrevented, false, "the global shortcut yields to a focused native dialog button");
+  assert.equal(dialogAction.postCount, 0, "a dialog button cannot start or change focus");
+  await first.keyboard.press("Escape");
+  await first.waitForFunction(() => !document.querySelector("#r1-focus-keyboard-dialog")?.open, { timeout: 3_000 });
+  assert.equal(new URL(first.url()).pathname, "/focus", "Escape closes a native dialog before leaving fullscreen focus");
+  await first.$eval("#r1-focus-keyboard-dialog", (element) => element.remove());
+  await pressOnBody(first, "Escape");
+  await first.waitForFunction(() => location.pathname === "/today", { timeout: 5_000 });
+  assert.equal((await focusState(first)).session, null, "the intentional global Escape exits Focus without a session mutation");
+
+  console.log("PASS F03 fullscreen native Start, Pause, Resume, Finish, kind selection, Dismiss, dialog activation, and Escape behavior.");
+}
+
+async function completeBlockInFullscreen(kind) {
+  await first.goto(`${base}/focus`, { waitUntil: "networkidle0" });
+  assert.equal((await focusState(first)).session, null, `fullscreen ${kind} block starts idle`);
+  const optionLabel = kind[0].toUpperCase() + kind.slice(1);
+  await focusByText(first, 'main [role="group"][aria-label="Session type"] button', optionLabel);
+  const selection = await keyActivation(first, "Space");
+  assert.equal(selection.defaultPrevented, false, `${kind} selector uses native Space activation`);
+  assert.equal(selection.postCount, 0, `${kind} selector does not mutate a session`);
+
+  await first.$eval("main button.btn-primary", (element) => element.focus());
+  const started = await keyActivation(first, "Space");
+  await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+  assert.equal(started.defaultPrevented, false, `${kind} Start uses native Space activation`);
+  assert.equal(started.postCount, 1, `${kind} Start sends one mutation`);
+  const session = (await focusState(first)).session;
+  assert.equal(session?.kind, kind, `${kind} selection is persisted on the server`);
+  const backdated = await pool.query(
+    "UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2 AND status = 'running'",
+    [session.id, account.id],
+  );
+  assert.equal(backdated.rowCount, 1, `${kind} fixture is backdated to the ordinary completed-block threshold`);
+  await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await first.waitForSelector('main [data-reason-code="confirmed-focus-completion"]', { timeout: 10_000 });
+  const feedback = await first.$eval('main [data-reason-code="confirmed-focus-completion"]', (element) => element.innerText);
+  assert.match(feedback, new RegExp(`Recorded session: ${optionLabel} · 25 min recorded\\.`), `${kind} completion reports persisted type and duration`);
+  assert.equal((await focusState(first)).session, null, `${kind} completion ends the exact server session`);
+  return session;
+}
+
+async function verifyFullscreenCompletionKeyboardActions() {
+  await completeBlockInFullscreen("tests");
+  await focusByText(first, 'main [aria-label="Archie recommendation"] button', "Log tests");
+  const logTests = await keyActivation(first, "Space");
+  await first.waitForFunction(() => location.pathname === "/today" && location.hash === "#tests", { timeout: 8_000 });
+  assert.equal(logTests.defaultPrevented, false, "Log Tests uses native Space activation");
+  assert.equal(logTests.postCount, 0, "Log Tests navigation does not mutate focus state");
+
+  await completeBlockInFullscreen("video");
+  await focusByText(first, 'main [aria-label="Archie recommendation"] a[href="/study-log"]', "Open Study Log");
+  const studyLog = await keyActivation(first, "Enter");
+  await first.waitForFunction(() => location.pathname === "/study-log", { timeout: 8_000 });
+  assert.equal(studyLog.defaultPrevented, false, "Study Log link uses native Enter activation");
+  assert.equal(studyLog.postCount, 0, "Study Log navigation does not mutate focus state");
+
+  await completeBlockInFullscreen("review");
+  await focusByText(first, 'main [aria-label="Archie recommendation"] a[href="/forge?tab=review"]', "Open review queue");
+  const forgeReview = await keyActivation(first, "Enter");
+  await first.waitForFunction(() => location.pathname === "/forge" && new URLSearchParams(location.search).get("tab") === "review", { timeout: 8_000 });
+  assert.equal(forgeReview.defaultPrevented, false, "Forge review link uses native Enter activation");
+  assert.equal(forgeReview.postCount, 0, "Forge review navigation does not mutate focus state");
+
+  await completeBlockInFullscreen("analysis");
+  await focusByText(first, 'main [aria-label="Archie recommendation"] a[href="/forge?tab=errors"]', "Open error analysis");
+  const forgeErrors = await keyActivation(first, "Enter");
+  await first.waitForFunction(() => location.pathname === "/forge" && new URLSearchParams(location.search).get("tab") === "errors", { timeout: 8_000 });
+  assert.equal(forgeErrors.defaultPrevented, false, "Forge error-analysis link uses native Enter activation");
+  assert.equal(forgeErrors.postCount, 0, "Forge error-analysis navigation does not mutate focus state");
+
+  await completeBlockInFullscreen("other");
+  await focusByText(first, 'main [aria-label="Archie recommendation"] button', "Dismiss");
+  const dismissed = await keyActivation(first, "Space");
+  await first.waitForFunction(() => !document.querySelector('main [data-reason-code="confirmed-focus-completion"]'), { timeout: 3_000 });
+  assert.equal(dismissed.defaultPrevented, false, "fullscreen Dismiss uses native Space activation");
+  assert.equal(dismissed.postCount, 0, "fullscreen Dismiss does not start or change a session");
+
+  await completeBlockInFullscreen("other");
+  await focusByText(first, 'main [aria-label="Archie recommendation"] button', "Continue studying");
+  const continued = await keyActivation(first, "Space");
+  await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+  assert.equal(continued.defaultPrevented, false, "Continue Studying uses native Space activation");
+  assert.equal(continued.postCount, 1, "Continue Studying starts exactly one session");
+  const continuedSession = (await focusState(first)).session;
+  await request(first, "/api/focus", { action: "discard", expectedSessionId: continuedSession.id });
+  await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
+  console.log("PASS F03 native Log Tests, Study Log and Forge links, Dismiss, and Continue Studying completion actions.");
+}
+
 async function verifyStateMatrix() {
   if (captureStates) {
     originalTheme = await first.evaluate(async () => (await fetch("/api/prefs")).json());
@@ -707,10 +1302,23 @@ try {
   await second.goto(`${base}/today`, { waitUntil: "networkidle0", timeout: 45_000 });
   assert.equal((await focusState(second)).session, null, "the disposable QA account must be idle at suite start");
 
-  if (testCase === "all" || testCase === "focus-sync") await verifyFocusSync();
-  if (testCase === "all" || testCase === "interactions") await verifyKeyboardAndQuickActions();
+  if (testCase === "all" || testCase === "focus-sync") {
+    await verifyFocusSync();
+    await verifySessionMutationIdentity();
+  }
+  if (testCase === "all" || testCase === "interactions") {
+    await verifyKeyboardAndQuickActions();
+    await verifyFullscreenKeyboard();
+    await verifyFullscreenCompletionKeyboardActions();
+  }
   if (testCase === "all" || testCase === "state-matrix") await verifyStateMatrix();
-  if (testCase === "all" || testCase === "contextual") await verifyContextualRecommendations();
+  if (testCase === "all" || testCase === "contextual") {
+    await verifyDelayedReconciliationAndHandoff();
+    await verifyDelayedAutomaticCompletion();
+    await verifyPrimaryTaskProjection();
+    await verifyLongBilingualTextStress();
+    await verifyContextualRecommendations();
+  }
 } finally {
   await restoreQueues();
   await restoreCore();

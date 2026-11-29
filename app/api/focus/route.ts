@@ -41,6 +41,7 @@ const action = z
   .object({
     action: z.enum(["start", "pause", "resume", "stop", "complete-block", "discard", "idle"]),
     sessionId: z.string().min(1).max(80).optional(),
+    expectedSessionId: z.string().min(1).max(80).optional(),
   })
   .passthrough();
 
@@ -53,13 +54,13 @@ export const POST = api(async ({ db, userId, req, session }) => {
       row = await startFocus(db, userId, b as Record<string, unknown>, opts);
       break;
     case "pause":
-      row = await pauseFocus(db, userId);
+      row = await pauseFocus(db, userId, undefined, b.expectedSessionId);
       break;
     case "resume":
-      row = await resumeFocus(db, userId);
+      row = await resumeFocus(db, userId, undefined, b.expectedSessionId);
       break;
     case "stop":
-      row = await stopFocus(db, userId);
+      row = await stopFocus(db, userId, undefined, b.expectedSessionId);
       break;
     case "complete-block": {
       if (!b.sessionId) throw new Error("The focus session ID is required to complete a block");
@@ -71,14 +72,14 @@ export const POST = api(async ({ db, userId, req, session }) => {
       break;
     }
     case "idle":
-      row = await idlePause(db, userId);
+      row = await idlePause(db, userId, new Date(), b.expectedSessionId);
       if (!row) {
         const current = await openSession(db, userId);
         return { session: current ? view(current) : null };
       }
       break;
     case "discard": {
-      const discarded = await discardFocus(db, userId);
+      const discarded = await discardFocus(db, userId, new Date(), b.expectedSessionId);
       if (discarded.blockCompleted && discarded.session) {
         row = discarded.session;
         break;

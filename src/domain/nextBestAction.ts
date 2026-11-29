@@ -1,4 +1,4 @@
-import type { FocusKind } from "./focus";
+import { focusKindLabel, type FocusKind } from "./focus";
 import { gameDay, gameDayBounds } from "@/lib/time";
 
 export type ContextValue<T> = { state: "available"; value: T } | { state: "unavailable" };
@@ -63,7 +63,7 @@ type ActionDefinition = {
   "final-kit": { reasonCode: "final-ascent"; target: "final-kit" };
   "baseline-core": { reasonCode: "baseline-observe"; target: "focus-start" };
   "core-progress": { reasonCode: "unfinished-core"; target: "focus-start" };
-  "core-stretch": { reasonCode: "unfinished-core"; target: "focus-start" };
+  "core-stretch": { reasonCode: "optional-core-stretch"; target: "focus-start" };
   comeback: { reasonCode: "comeback-quest"; target: "daily-agenda" };
   "daily-priorities": { reasonCode: "remaining-priorities"; target: "daily-agenda" };
   "context-unavailable": { reasonCode: "unknown-context"; target: "quick-actions" };
@@ -104,7 +104,7 @@ const ACTIONS: ActionDefinition = {
   "final-kit": { reasonCode: "final-ascent", target: "final-kit" },
   "baseline-core": { reasonCode: "baseline-observe", target: "focus-start" },
   "core-progress": { reasonCode: "unfinished-core", target: "focus-start" },
-  "core-stretch": { reasonCode: "unfinished-core", target: "focus-start" },
+  "core-stretch": { reasonCode: "optional-core-stretch", target: "focus-start" },
   comeback: { reasonCode: "comeback-quest", target: "daily-agenda" },
   "daily-priorities": { reasonCode: "remaining-priorities", target: "daily-agenda" },
   "context-unavailable": { reasonCode: "unknown-context", target: "quick-actions" },
@@ -194,42 +194,43 @@ function reviewRecommendation(
 }
 
 export function focusCompletionRecommendation(completion: FocusCompletionContext): TodayRecommendation {
+  const persistedDetails = `Recorded session: ${focusKindLabel(completion.kind)} · ${completion.minutes} min recorded.${completion.taskAutoCompleted ? " Linked task marked complete." : ""} `;
   switch (completion.kind) {
     case "video":
       return recommendation(
         "post-learning",
         "Keep what you learned",
-        "Your learning session was saved. Open Study Log if you want to capture notes or a useful takeaway.",
+        `${persistedDetails}Open Study Log if you want to capture notes or a useful takeaway.`,
       );
     case "tests":
       return recommendation(
         "post-tests",
         "Log your practice results",
-        "Your tests session was saved. Add the results when you’re ready; nothing is logged automatically.",
+        `${persistedDetails}Add your test results when you’re ready; nothing is logged automatically.`,
       );
     case "review":
       return recommendation(
         "post-review",
         "Continue with a review",
-        "Your review session was saved. The existing review queue is ready when you want to continue.",
+        `${persistedDetails}The existing review queue is ready when you want to continue.`,
       );
     case "analysis":
       return recommendation(
         "post-analysis",
         "Capture an error insight",
-        "Your analysis session was saved. You can add an error or revisit the Forge notebook yourself.",
+        `${persistedDetails}You can add an error or revisit the Forge notebook yourself.`,
       );
     case "forge":
       return recommendation(
         "post-forge",
         "Continue in Forge",
-        "Your Forge session was saved. The review queue is available for your next step.",
+        `${persistedDetails}The review queue is available if you want another step.`,
       );
     case "other":
       return recommendation(
         "post-other",
         "Choose what helps next",
-        "Your focus session was saved. Pick another activity when you’re ready.",
+        `${persistedDetails}Pick another activity when you’re ready.`,
       );
   }
 }
@@ -343,30 +344,21 @@ export function resolveTodayRecommendation(context: TodayRecommendationContext):
   }
 
   if (context.core.state === "unavailable") return unavailable();
-  if (
-    context.core.state === "available" &&
-    context.core.value.state === "eligible" &&
-    context.core.value.tierDone !== "stretch"
-  ) {
-    const core = context.core.value;
+  const core =
+    context.core.state === "available" && context.core.value.state === "eligible"
+      ? context.core.value
+      : null;
+  if (modes.baseline && core && core.tierDone !== "stretch") {
+    return recommendation(
+      "baseline-core",
+      "Record a normal study block",
+      "Baseline is for observing and logging your usual study pace. A short focus block is available if it fits today.",
+    );
+  }
+  if (core && core.tierDone !== "standard" && core.tierDone !== "stretch") {
     const progress = safeCount(core.progress);
     const standard = safeCount(core.targets.standard);
-    const stretch = safeCount(core.targets.stretch);
-    if (progress === null || standard === null || stretch === null) return unavailable();
-    if (modes.baseline) {
-      return recommendation(
-        "baseline-core",
-        "Record a normal study block",
-        "Baseline is for observing and logging your usual study pace. A short focus block is available if it fits today.",
-      );
-    }
-    if (core.tierDone === "standard") {
-      return recommendation(
-        "core-stretch",
-        "Stretch is optional",
-        `Core Standard is reached at ${progress} of ${stretch} minutes. Continue only if Stretch suits you.`,
-      );
-    }
+    if (progress === null || standard === null) return unavailable();
     const state = core.tierDone === "seed" ? "Core Seed is reached." : "Core is still open.";
     return recommendation(
       "core-progress",
@@ -393,6 +385,17 @@ export function resolveTodayRecommendation(context: TodayRecommendationContext):
       "daily-priorities",
       "Choose an open daily priority",
       `${actionable} eligible daily or pillar ${actionable === 1 ? "task remains" : "tasks remain"}. Pick one from today’s agenda when it is useful.${baselineNote}`,
+    );
+  }
+
+  if (core?.tierDone === "standard") {
+    const progress = safeCount(core.progress);
+    const stretch = safeCount(core.targets.stretch);
+    if (progress === null || stretch === null) return unavailable();
+    return recommendation(
+      "core-stretch",
+      "Stretch is optional",
+      `Core Standard is reached at ${progress} of ${stretch} minutes. Stretch is an optional bonus if it suits you.`,
     );
   }
 

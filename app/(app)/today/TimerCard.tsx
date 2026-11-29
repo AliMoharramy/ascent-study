@@ -34,6 +34,21 @@ export type CoreQuest = {
   progress: number;
 };
 
+function sessionKey(session: FocusView | null): string | null {
+  return session ? `${session.id}:${session.status}` : null;
+}
+
+function snapshotIsCurrentEnough(
+  current: FocusView | null,
+  incoming: FocusView | null,
+  serverNow?: string,
+): boolean {
+  if (!current || incoming?.id === current.id) return true;
+  const currentStart = Date.parse(current.startedAt);
+  const incomingStart = incoming ? Date.parse(incoming.startedAt) : Date.parse(serverNow ?? "");
+  return !Number.isFinite(currentStart) || !Number.isFinite(incomingStart) || incomingStart >= currentStart;
+}
+
 /**
  * HeroFocusCard + focus timer (F-LOG-01). Time comes from the server: we store the offset between server and
  * client clocks and render elapsed = server elapsed + local delta. Refresh/closing the tab loses nothing.
@@ -73,6 +88,7 @@ export function TimerCard({
   const [completion, setCompletion] = useState<FocusCompletionReceipt | null>(null);
   const [recommendationNow, setRecommendationNow] = useState(recommendationContext.now);
   const completedSessionIds = useRef(new Set<string>());
+  const currentSessionRef = useRef(initial);
   const observedGameDay = useRef(recommendationContext.gameDay);
   const observedRecordedMinutes = useRef(initialRecordedMinutesToday);
   const sessionActionRevision = useRef(0);
@@ -82,6 +98,8 @@ export function TimerCard({
   );
 
   const apply = useCallback((v: FocusView | null) => {
+    if (sessionKey(currentSessionRef.current) !== sessionKey(v)) sessionActionRevision.current += 1;
+    currentSessionRef.current = v;
     setSession(v);
     setRecommendationSession((previous) => {
       const next = v && v.status !== "ended" ? { id: v.id, status: v.status, kind: v.kind } : null;
@@ -96,9 +114,11 @@ export function TimerCard({
 
   const showCompletion = useCallback(
     (receipt: FocusCompletionReceipt) => {
+      const currentSession = currentSessionRef.current;
       if (
         receipt.gameDay !== recommendationContext.gameDay ||
-        completedSessionIds.current.has(receipt.sessionId)
+        completedSessionIds.current.has(receipt.sessionId) ||
+        (currentSession && currentSession.id !== receipt.sessionId)
       )
         return false;
       completedSessionIds.current.add(receipt.sessionId);
@@ -149,6 +169,8 @@ export function TimerCard({
     if (syncInFlight.current) return;
     syncInFlight.current = true;
     const sessionRevision = sessionActionRevision.current;
+    const requestSessionKey = sessionKey(currentSessionRef.current);
+    const requestGameDay = observedGameDay.current;
     try {
       const r = await apiFetch<{
         session: FocusView | null;
@@ -157,22 +179,28 @@ export function TimerCard({
         gameDay?: string;
       }>("/api/focus").catch(() => null);
       if (!r) return;
-      if (sessionRevision === sessionActionRevision.current) {
-        apply(r.session);
-        if (r.serverNow) setRecommendationNow(r.serverNow);
-        if (r.gameDay && r.gameDay !== observedGameDay.current) {
-          observedGameDay.current = r.gameDay;
-          setCompletion(null);
-          router.refresh();
-        }
-      }
-      if (
-        typeof r.todayRecordedMinutes !== "number" ||
-        r.todayRecordedMinutes === observedRecordedMinutes.current
-      )
+      const requestIsCurrent =
+        sessionRevision === sessionActionRevision.current &&
+        requestGameDay === observedGameDay.current &&
+        requestSessionKey === sessionKey(currentSessionRef.current);
+      if (!requestIsCurrent) return;
+      if (r.gameDay && r.gameDay !== requestGameDay) {
+        observedGameDay.current = r.gameDay;
+        sessionActionRevision.current += 1;
+        setCompletion(null);
+        router.refresh();
         return;
-      observedRecordedMinutes.current = r.todayRecordedMinutes;
-      router.refresh();
+      }
+      if (!snapshotIsCurrentEnough(currentSessionRef.current, r.session, r.serverNow)) return;
+      apply(r.session);
+      if (r.serverNow) setRecommendationNow(r.serverNow);
+      if (
+        typeof r.todayRecordedMinutes === "number" &&
+        r.todayRecordedMinutes !== observedRecordedMinutes.current
+      ) {
+        observedRecordedMinutes.current = r.todayRecordedMinutes;
+        router.refresh();
+      }
     } finally {
       syncInFlight.current = false;
     }
@@ -197,26 +225,49 @@ export function TimerCard({
 
   const reconcileCompletion = useCallback(
     async (sessionId: string) => {
-      const r = await apiFetch<{ session: FocusView | null; completion?: FocusCompletionReceipt | null }>(
+      const sessionRevision = sessionActionRevision.current;
+      const requestSessionKey = sessionKey(currentSessionRef.current);
+      const requestGameDay = observedGameDay.current;
+      const r = await apiFetch<{
+        session: FocusView | null;
+        completion?: FocusCompletionReceipt | null;
+        serverNow?: string;
+        gameDay?: string;
+      }>(
         `/api/focus?sessionId=${encodeURIComponent(sessionId)}`,
       ).catch(() => null);
       if (!r) return false;
+      if (
+        sessionRevision !== sessionActionRevision.current ||
+        requestGameDay !== observedGameDay.current ||
+        requestSessionKey !== sessionKey(currentSessionRef.current)
+      )
+        return false;
+      if (r.gameDay && r.gameDay !== requestGameDay) {
+        observedGameDay.current = r.gameDay;
+        sessionActionRevision.current += 1;
+        setCompletion(null);
+        router.refresh();
+        return false;
+      }
+      if (!snapshotIsCurrentEnough(currentSessionRef.current, r.session, r.serverNow)) return false;
       if (r.session) {
         apply(r.session);
         return false;
       }
+      if (currentSessionRef.current?.id === sessionId) apply(null);
       return r.completion ? showCompletion(r.completion) : false;
     },
-    [apply, showCompletion],
+    [apply, router, showCompletion],
   );
 
   const showBlockSuccess = useCallback(
     (result: FocusBlockResult) => {
-      if (result.completion) showCompletion(result.completion);
-      else if (result.session?.id) void reconcileCompletion(result.session.id);
-      void syncFocus();
+      const sessionId = result.completion?.sessionId ?? result.session?.id;
+      if (sessionId) void reconcileCompletion(sessionId).then(() => syncFocus());
+      else void syncFocus();
     },
-    [reconcileCompletion, showCompletion, syncFocus],
+    [reconcileCompletion, syncFocus],
   );
 
   const syncEndedBlock = useCallback(() => {
@@ -239,8 +290,8 @@ export function TimerCard({
     action: "start" | "pause" | "resume" | "stop" | "discard",
     extra: { surge?: boolean } = {},
   ) {
-    const previousSessionId = session?.id;
-    sessionActionRevision.current += 1;
+    const previousSessionId = currentSessionRef.current?.id;
+    const actionRevision = ++sessionActionRevision.current;
     setBusy(true);
     setError(null);
     if (action === "start") setCompletion(null);
@@ -265,12 +316,12 @@ export function TimerCard({
                 surge: !!extra.surge,
                 clientRequestId: requestId(),
               }
-            : { action },
+            : { action, expectedSessionId: previousSessionId },
       });
+      if (sessionActionRevision.current !== actionRevision) return;
       sessionActionRevision.current += 1;
       if (r.completion) {
-        showCompletion(r.completion);
-        void syncFocus();
+        void reconcileCompletion(r.completion.sessionId).then(() => syncFocus());
         return;
       }
       if (r.blockCompleted && r.session) {
@@ -278,10 +329,11 @@ export function TimerCard({
         return;
       }
       if (action === "stop" || action === "discard") {
-        apply(null);
-        if (action === "stop") void syncFocus();
+        if (previousSessionId) void reconcileCompletion(previousSessionId).then(() => syncFocus());
+        else void syncFocus();
       } else apply(r.session);
     } catch (e) {
+      if (sessionActionRevision.current !== actionRevision) return;
       sessionActionRevision.current += 1;
       if (
         previousSessionId &&
@@ -292,6 +344,7 @@ export function TimerCard({
         void syncFocus();
         return;
       }
+      void syncFocus();
       setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -349,10 +402,19 @@ export function TimerCard({
       if (idleAsk === null && idleFor > 5 * 60_000) setIdleAsk(Date.now());
       if (idleAsk !== null && Date.now() - idleAsk > 60_000) {
         setIdleAsk(null);
+        const expectedSessionId = currentSessionRef.current?.id;
+        const revision = sessionActionRevision.current;
+        if (!expectedSessionId) return;
         const r = await apiFetch<{ session: FocusView | null }>("/api/focus", {
-          body: { action: "idle" },
+          body: { action: "idle", expectedSessionId },
         }).catch(() => null);
-        if (r) apply(r.session);
+        if (
+          r &&
+          revision === sessionActionRevision.current &&
+          currentSessionRef.current?.id === expectedSessionId &&
+          snapshotIsCurrentEnough(currentSessionRef.current, r.session)
+        )
+          apply(r.session);
       }
     }, 5000);
     return () => {

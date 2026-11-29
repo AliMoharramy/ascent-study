@@ -43,6 +43,15 @@ export function QuestList({ quests, title, tone = "surface", compact = false, cl
         {quests.map((q) => {
           const manual = !!q.habitId || q.target.metric === "check";
           const pct = q.target.metric === "count" && q.habitId ? null : Math.min(1, q.progress / Math.max(1, q.target.standard));
+          const tierSummary = q.tierDone === "stretch"
+            ? `Stretch bonus achieved: ${q.tiers.stretch}`
+            : q.tierDone === "standard"
+              ? `Standard primary target achieved: ${q.tiers.standard} · Stretch is optional: ${q.tiers.stretch}`
+              : q.tierDone === "seed"
+                ? `Seed minimum achieved: ${q.tiers.seed} · Standard target: ${q.tiers.standard}`
+                : q.status !== "open"
+                  ? "Complete"
+                  : `${q.progress > 0 ? "In progress" : "Not started"} · Seed minimum: ${q.tiers.seed}`;
           return (
             <li key={q.id} className={cx("min-w-0 rounded-2xl p-3", tone === "lime" ? "bg-on-color/10" : "bg-surface-2")}>
               <div className="flex items-start gap-3">
@@ -56,7 +65,7 @@ export function QuestList({ quests, title, tone = "surface", compact = false, cl
                   </p>
                   <p className="text-caption opacity-70" dir="auto">
                     {q.whenText ? `${q.whenText} · ` : ""}
-                    {q.tierDone ? `${q.tierDone}: ${q.tiers[q.tierDone]}` : `Seed: ${q.tiers.seed}`}
+                    {tierSummary}
                   </p>
                   {pct !== null && !manual && (
                     <div className="mt-1.5 h-1.5 overflow-hidden rounded-pill bg-on-color/10" role="progressbar" aria-valuenow={Math.round(pct * 100)} aria-valuemin={0} aria-valuemax={100} aria-label={`${q.title} progress`}>

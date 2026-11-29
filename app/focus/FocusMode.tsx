@@ -11,6 +11,7 @@ import { ProgressBar } from "@/ui/components";
 import { Icon } from "@/ui/icons";
 import { useFocusBlockCompletion, type FocusBlockResult } from "@/ui/useFocusBlockCompletion";
 import { stageFocusCompletion } from "@/ui/focusCompletionTransfer";
+import { isInteractiveShortcutTarget } from "@/ui/keyboard";
 import { TodayGuidance } from "../(app)/today/TodayGuidance";
 
 const QUOTES = [
@@ -19,6 +20,21 @@ const QUOTES = [
   "Seed counts. Start.",
   "Depth beats breadth today.",
 ];
+
+function sessionKey(session: FocusView | null): string | null {
+  return session ? `${session.id}:${session.status}` : null;
+}
+
+function snapshotIsCurrentEnough(
+  current: FocusView | null,
+  incoming: FocusView | null,
+  serverNow?: string,
+): boolean {
+  if (!current || incoming?.id === current.id) return true;
+  const currentStart = Date.parse(current.startedAt);
+  const incomingStart = incoming ? Date.parse(incoming.startedAt) : Date.parse(serverNow ?? "");
+  return !Number.isFinite(currentStart) || !Number.isFinite(incomingStart) || incomingStart >= currentStart;
+}
 
 export function FocusMode({
   initial,
@@ -46,14 +62,18 @@ export function FocusMode({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const completedSessionIds = useRef(new Set<string>());
+  const currentSessionRef = useRef(initial);
   const observedGameDay = useRef(today);
   const focusActionRevision = useRef(0);
   const syncInFlight = useRef(false);
+  const actionInFlight = useRef(false);
   const [idleAsk, setIdleAsk] = useState<number | null>(null);
   const lastActive = useRef(Date.now());
   const anchor = useRef(initial ? { c: Date.now(), e: initial.elapsedMs } : null);
   const [quote] = useState(() => QUOTES[Math.floor(Math.random() * QUOTES.length)]!);
   const apply = useCallback((v: FocusView | null) => {
+    if (sessionKey(currentSessionRef.current) !== sessionKey(v)) focusActionRevision.current += 1;
+    currentSessionRef.current = v;
     setS(v);
     if (v) setCompletion(null);
     if (v) setKind(v.kind);
@@ -69,7 +89,12 @@ export function FocusMode({
   }, []);
   const showCompletion = useCallback(
     (receipt: FocusCompletionReceipt) => {
-      if (receipt.gameDay !== observedGameDay.current || completedSessionIds.current.has(receipt.sessionId))
+      const currentSession = currentSessionRef.current;
+      if (
+        receipt.gameDay !== observedGameDay.current ||
+        completedSessionIds.current.has(receipt.sessionId) ||
+        (currentSession && currentSession.id !== receipt.sessionId)
+      )
         return false;
       completedSessionIds.current.add(receipt.sessionId);
       focusActionRevision.current += 1;
@@ -84,18 +109,32 @@ export function FocusMode({
     if (syncInFlight.current) return;
     syncInFlight.current = true;
     const revision = focusActionRevision.current;
+    const requestSessionKey = sessionKey(currentSessionRef.current);
+    const requestGameDay = observedGameDay.current;
     try {
-      const r = await apiFetch<{ session: FocusView | null; todayMinutes: number; gameDay?: string }>(
+      const r = await apiFetch<{
+        session: FocusView | null;
+        todayMinutes: number;
+        gameDay?: string;
+        serverNow?: string;
+      }>(
         "/api/focus",
       ).catch(() => null);
-      if (!r || revision !== focusActionRevision.current) return;
-      if (r.gameDay && r.gameDay !== observedGameDay.current) {
+      if (
+        !r ||
+        revision !== focusActionRevision.current ||
+        requestSessionKey !== sessionKey(currentSessionRef.current) ||
+        requestGameDay !== observedGameDay.current
+      )
+        return;
+      if (r.gameDay && r.gameDay !== requestGameDay) {
         focusActionRevision.current += 1;
         observedGameDay.current = r.gameDay;
         setCompletion(null);
         router.refresh();
         return;
       }
+      if (!snapshotIsCurrentEnough(currentSessionRef.current, r.session, r.serverNow)) return;
       apply(r.session);
       setMinutesToday(r.todayMinutes);
     } finally {
@@ -115,43 +154,69 @@ export function FocusMode({
     };
   }, [syncFocus]);
   useEffect(() => {
-    focusActionRevision.current += 1;
-    observedGameDay.current = today;
+    if (observedGameDay.current !== today) {
+      focusActionRevision.current += 1;
+      observedGameDay.current = today;
+    }
     setCompletion((current) => (current?.gameDay === today ? current : null));
   }, [today]);
 
   const reconcileCompletion = useCallback(
     async (sessionId: string) => {
       const revision = focusActionRevision.current;
-      const r = await apiFetch<{ session: FocusView | null; completion?: FocusCompletionReceipt | null }>(
+      const requestSessionKey = sessionKey(currentSessionRef.current);
+      const requestGameDay = observedGameDay.current;
+      const r = await apiFetch<{
+        session: FocusView | null;
+        completion?: FocusCompletionReceipt | null;
+        serverNow?: string;
+        gameDay?: string;
+      }>(
         `/api/focus?sessionId=${encodeURIComponent(sessionId)}`,
       ).catch(() => null);
-      if (!r || revision !== focusActionRevision.current) return null;
+      if (
+        !r ||
+        revision !== focusActionRevision.current ||
+        requestSessionKey !== sessionKey(currentSessionRef.current) ||
+        requestGameDay !== observedGameDay.current
+      )
+        return null;
+      if (r.gameDay && r.gameDay !== requestGameDay) {
+        focusActionRevision.current += 1;
+        observedGameDay.current = r.gameDay;
+        setCompletion(null);
+        router.refresh();
+        return null;
+      }
+      if (!snapshotIsCurrentEnough(currentSessionRef.current, r.session, r.serverNow)) return null;
       if (r.session) {
         apply(r.session);
         return null;
       }
+      if (currentSessionRef.current?.id === sessionId) apply(null);
       return r.completion ?? null;
     },
-    [apply],
+    [apply, router],
   );
 
   const showBlockSuccess = useCallback(
     (result: FocusBlockResult) => {
       if (typeof result.todayMinutes === "number") setMinutesToday(result.todayMinutes);
-      if (result.completion) showCompletion(result.completion);
-      else if (result.session?.id) {
-        void reconcileCompletion(result.session.id).then((receipt) => {
+      const sessionId = result.completion?.sessionId ?? result.session?.id;
+      if (sessionId) {
+        void reconcileCompletion(sessionId).then((receipt) => {
           if (receipt) showCompletion(receipt);
+          void syncFocus();
         });
-      }
-      void syncFocus();
+      } else void syncFocus();
     },
     [reconcileCompletion, showCompletion, syncFocus],
   );
 
   async function act(action: "start" | "pause" | "resume" | "stop", extra: Record<string, unknown> = {}) {
-    const sessionId = s?.id;
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
+    const sessionId = currentSessionRef.current?.id;
     const revision = ++focusActionRevision.current;
     setBusy(true);
     setError(null);
@@ -162,7 +227,13 @@ export function FocusMode({
         blockCompleted?: boolean;
         taskAutoCompleted?: boolean;
         completion?: FocusCompletionReceipt | null;
-      }>("/api/focus", { body: { action, ...extra } });
+      }>("/api/focus", {
+        body: {
+          action,
+          ...(action === "start" ? {} : { expectedSessionId: sessionId }),
+          ...extra,
+        },
+      });
       if (focusActionRevision.current !== revision) return;
       focusActionRevision.current += 1;
       if (typeof r.todayMinutes === "number") setMinutesToday(r.todayMinutes);
@@ -191,8 +262,10 @@ export function FocusMode({
           return;
         }
       }
+      void syncFocus();
       setError((cause as Error).message || "Could not sync this focus action");
     } finally {
+      actionInFlight.current = false;
       setBusy(false);
     }
   }
@@ -228,9 +301,22 @@ export function FocusMode({
   );
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key === "Escape") exitToToday();
+      if (e.key === "Escape") {
+        if (document.querySelector("dialog[open], [role='alertdialog']")) return;
+        exitToToday();
+        return;
+      }
       if (e.code === "Space") {
+        if (
+          e.ctrlKey ||
+          e.metaKey ||
+          e.altKey ||
+          isInteractiveShortcutTarget(e.target) ||
+          document.querySelector("dialog[open], [role='alertdialog']")
+        )
+          return;
         e.preventDefault();
+        if (actionInFlight.current) return;
         if (!s) void act("start", startPayload());
         else void act(s.status === "running" ? "pause" : "resume");
       }
@@ -254,10 +340,19 @@ export function FocusMode({
       if (idleAsk === null && idleFor > 5 * 60_000) setIdleAsk(Date.now());
       if (idleAsk !== null && Date.now() - idleAsk > 60_000) {
         setIdleAsk(null);
+        const expectedSessionId = currentSessionRef.current?.id;
+        const revision = focusActionRevision.current;
+        if (!expectedSessionId) return;
         const response = await apiFetch<{ session: FocusView | null }>("/api/focus", {
-          body: { action: "idle" },
+          body: { action: "idle", expectedSessionId },
         }).catch(() => null);
-        if (response) apply(response.session);
+        if (
+          response &&
+          revision === focusActionRevision.current &&
+          currentSessionRef.current?.id === expectedSessionId &&
+          snapshotIsCurrentEnough(currentSessionRef.current, response.session)
+        )
+          apply(response.session);
       }
     }, 5000);
     return () => {

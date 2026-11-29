@@ -256,9 +256,18 @@ export async function startFocus(db: Db, userId: string, input: z.input<typeof s
   });
 }
 
-async function transition(db: Db, userId: string, op: "pause" | "resume" | "stop", now = new Date()): Promise<Row> {
+async function transition(
+  db: Db,
+  userId: string,
+  op: "pause" | "resume" | "stop",
+  now = new Date(),
+  expectedSessionId?: string,
+): Promise<Row> {
   return await withUserTransaction(db, userId, async (tx) => {
     const r = await openSession(tx, userId);
+    if (expectedSessionId !== undefined && r?.id !== expectedSessionId) {
+      throw new FocusConflict("The active focus session changed before this action");
+    }
     if (!r) throw new TimerError("No running session");
     const current = toState(r);
     if (isFocusBlockDue(current.status, elapsedMs(current, now))) return await finishFocusBlock(tx, userId, r);
@@ -299,14 +308,25 @@ export async function completeFocusBlock(db: Db, userId: string, sessionId: stri
   });
 }
 
-export const pauseFocus = (db: Db, userId: string, now?: Date) => transition(db, userId, "pause", now);
-export const resumeFocus = (db: Db, userId: string, now?: Date) => transition(db, userId, "resume", now);
-export const stopFocus = (db: Db, userId: string, now?: Date) => transition(db, userId, "stop", now);
+export const pauseFocus = (db: Db, userId: string, now?: Date, expectedSessionId?: string) =>
+  transition(db, userId, "pause", now, expectedSessionId);
+export const resumeFocus = (db: Db, userId: string, now?: Date, expectedSessionId?: string) =>
+  transition(db, userId, "resume", now, expectedSessionId);
+export const stopFocus = (db: Db, userId: string, now?: Date, expectedSessionId?: string) =>
+  transition(db, userId, "stop", now, expectedSessionId);
 
 /** Throws away an accidental session (no minutes recorded). */
-export async function discardFocus(db: Db, userId: string, now = new Date()): Promise<{ session: Row | null; blockCompleted: boolean; taskAutoCompleted: boolean }> {
+export async function discardFocus(
+  db: Db,
+  userId: string,
+  now = new Date(),
+  expectedSessionId?: string,
+): Promise<{ session: Row | null; blockCompleted: boolean; taskAutoCompleted: boolean }> {
   return await withUserTransaction(db, userId, async (tx) => {
     const r = await openSession(tx, userId);
+    if (expectedSessionId !== undefined && r?.id !== expectedSessionId) {
+      throw new FocusConflict("The active focus session changed before this action");
+    }
     if (!r) return { session: null, blockCompleted: false, taskAutoCompleted: false };
     const state = toState(r);
     if (isFocusBlockDue(state.status, elapsedMs(state, now))) {
@@ -356,11 +376,14 @@ export async function minutesForDay(db: Db, userId: string, day: string, now = n
 // ── R1: idle detection, manual entry (F-LOG-06/07) ───────────
 
 /** Client saw no interaction for `idleMinutes` → pause and count it (anti-gaming, doc 04 §11). */
-export async function idlePause(db: Db, userId: string, now = new Date()) {
+export async function idlePause(db: Db, userId: string, now = new Date(), expectedSessionId?: string) {
   return await withUserTransaction(db, userId, async (tx) => {
     const r = await openSession(tx, userId);
+    if (expectedSessionId !== undefined && r?.id !== expectedSessionId) {
+      throw new FocusConflict("The active focus session changed before this action");
+    }
     if (!r || r.status !== "running") return null;
-    const paused = await pauseFocus(tx, userId, now);
+    const paused = await pauseFocus(tx, userId, now, r.id);
     if (paused.status === "ended") return paused;
     await tx.update(focusSessions).set({ idlePauses: r.idlePauses + 1 }).where(eq(focusSessions.id, r.id));
     await appendEvent(tx, { userId, type: "focus.idle", payload: { sessionId: r.id } });

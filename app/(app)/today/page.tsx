@@ -105,7 +105,13 @@ export default async function TodayPage() {
   const pillars = quests.filter((quest) => quest.kind === "pillar" && quest.status !== "waiting");
   const questionsToday = tests.totals.correct + tests.totals.wrong + tests.totals.blank;
   const todayFocus = focusMinutesByDay[today] ?? { todayMinutes: 0, todayRecordedMinutes: 0 };
-  const eligiblePriorities = questRows.filter((quest) => quest.kind !== "core" && quest.status === "open" && quest.tierDone !== "stretch");
+  const eligiblePriorities = questRows.filter(
+    (quest) =>
+      quest.kind !== "core" &&
+      quest.status === "open" &&
+      quest.tierDone !== "standard" &&
+      quest.tierDone !== "stretch",
+  );
 
   const week = Array.from({ length: 7 }, (_, index) => {
     const day = addDaysIso(weekStart, index);
@@ -167,7 +173,9 @@ export default async function TodayPage() {
   if (restToday) modeNotices.push({ label: "Rest Day", text: "No penalties today and your Flame stays untouched.", href: "/plan", action: "Plan view", tone: "yellow" });
   if (finalAscent) modeNotices.push({ label: "Final Ascent", text: "Review only: skip new material and use the exam plan.", href: "/final", action: "Final kit", tone: "mint" });
 
-  const remainingEligibleTasks = eligiblePriorities.length + (coreRow?.status === "open" && coreRow.tierDone !== "stretch" ? 1 : 0);
+  const remainingEligibleTasks =
+    eligiblePriorities.length +
+    (coreRow?.status === "open" && coreRow.tierDone !== "standard" && coreRow.tierDone !== "stretch" ? 1 : 0);
   const boardStatus = board.claimed ? "Board claimed" : board.allDone ? "Claim ready" : "Quest Board";
   const vaultStatus = loot.today ? "Vault ready" : "Vault after close";
 
@@ -334,7 +342,7 @@ export default async function TodayPage() {
             {checkin && nightlySaved && <p className="text-body-s font-bold text-lime-ink" role="status">Reflection complete — check-in and nightly review are saved.</p>}
             <dl className="grid gap-2 text-caption sm:grid-cols-2">
               <div className="rounded-xl bg-surface-2 p-2.5"><dt className="font-extrabold text-muted">Recorded focus</dt><dd className="mt-0.5 font-bold">{goal.focus} / {goal.goal.minutes} min</dd></div>
-              <div className="rounded-xl bg-surface-2 p-2.5"><dt className="font-extrabold text-muted">Eligible tasks remaining</dt><dd className="mt-0.5 font-bold">{remainingEligibleTasks}</dd></div>
+              <div className="rounded-xl bg-surface-2 p-2.5"><dt className="font-extrabold text-muted">Primary tasks remaining</dt><dd className="mt-0.5 font-bold">{remainingEligibleTasks}</dd></div>
               <div className="rounded-xl bg-surface-2 p-2.5"><dt className="font-extrabold text-muted">Quest Board</dt><dd className="mt-0.5 font-bold">{board.claimed ? "Claimed" : board.allDone ? "Ready to claim" : "Not ready"}</dd></div>
               <div className="rounded-xl bg-surface-2 p-2.5"><dt className="font-extrabold text-muted">Vault</dt><dd className="mt-0.5 font-bold">{loot.today ? "Ready" : "Not ready"}</dd></div>
             </dl>
