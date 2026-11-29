@@ -1255,6 +1255,11 @@ async function verifyContextualRecommendations() {
   assert.equal(newSession.ok, true);
   await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+  await first.waitForFunction(() => {
+    const recommendation = document.querySelector(".today-focus [aria-label='Archie recommendation']");
+    return recommendation?.getAttribute("data-action-id") === "focus-running" &&
+      recommendation?.getAttribute("data-reason-code") === "active-session";
+  }, { timeout: 5_000 });
   assert.equal(await completionRecommendationId(), null, "a newer session suppresses the prior completion suggestion");
   await request(second, "/api/focus", { action: "discard" });
   await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
