@@ -999,7 +999,7 @@ async function verifyPrimaryTaskProjection() {
     }
   } finally {
     for (const row of original.rows) {
-      await pool.query("UPDATE quests SET tier_done = $2 WHERE id = $1", [row.id, row.tier_done]);
+      await pool.query("UPDATE quests SET tier_done = $2 WHERE id = $1 AND user_id = $3", [row.id, row.tier_done, account.id]);
     }
     await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
   }
