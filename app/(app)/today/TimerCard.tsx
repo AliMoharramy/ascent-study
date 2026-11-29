@@ -452,6 +452,7 @@ export function TimerCard({
     const onKey = (e: KeyboardEvent) => {
       if (
         e.code !== "Space" ||
+        e.repeat ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey ||

@@ -314,6 +314,7 @@ export function FocusMode({
       }
       if (e.code === "Space") {
         if (
+          e.repeat ||
           e.ctrlKey ||
           e.metaKey ||
           e.altKey ||

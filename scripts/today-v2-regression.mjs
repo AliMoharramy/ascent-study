@@ -536,6 +536,12 @@ async function verifyTodayMutationSerialization() {
     await startHeld.cleanup();
   }
   await first.waitForFunction(() => document.querySelector(".today-focus")?.innerText.includes("Running"), { timeout: 5_000 });
+  await first.waitForFunction(() => [...(document.querySelector(".today-focus")?.querySelectorAll("button") ?? [])]
+    .some((button) => button.textContent.includes("Pause") && !button.disabled), { timeout: 5_000 });
+  const repeatedStart = await repeatKeyActivation(first, "Space");
+  assert.equal(repeatedStart.defaultPrevented, false, "Today ignores repeated Space before preventing its default");
+  assert.equal(repeatedStart.postCount, 0, "a held Space cannot pause Today after Start has settled");
+  assert.equal((await focusState(second)).session?.status, "running", "Today remains running after a repeated Space event");
   const sessionA = (await focusState(second)).session;
   assert.ok(sessionA?.id, "Today Start response reconciles to its persisted session");
 
@@ -1321,6 +1327,26 @@ async function keyActivation(page, key) {
   };
 }
 
+async function repeatKeyActivation(page, key) {
+  const before = focusPostRequests;
+  await page.evaluate((code) => {
+    const event = new KeyboardEvent("keydown", {
+      key: code === "Space" ? " " : code,
+      code,
+      bubbles: true,
+      cancelable: true,
+      repeat: true,
+    });
+    document.body.dispatchEvent(event);
+    window.__focusKeyPrevented = event.defaultPrevented;
+  }, key);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  return {
+    defaultPrevented: await page.evaluate(() => window.__focusKeyPrevented),
+    postCount: focusPostRequests - before,
+  };
+}
+
 async function verifyFullscreenKeyboard() {
   await first.goto(`${base}/focus`, { waitUntil: "networkidle0" });
   assert.equal((await focusState(first)).session, null, "fullscreen keyboard checks start idle");
@@ -1338,6 +1364,11 @@ async function verifyFullscreenKeyboard() {
   await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
   assert.equal(started.defaultPrevented, false, "focused Start uses native Space activation");
   assert.equal(started.postCount, 1, "focused Start sends one focus mutation");
+  await first.waitForSelector("main button.btn-primary:not(:disabled)", { timeout: 5_000 });
+  const repeatedStart = await repeatKeyActivation(first, "Space");
+  assert.equal(repeatedStart.defaultPrevented, false, "Fullscreen Focus ignores repeated Space before preventing its default");
+  assert.equal(repeatedStart.postCount, 0, "a held Space cannot pause Fullscreen Focus after Start has settled");
+  assert.equal((await focusState(first)).session?.status, "running", "Fullscreen Focus remains running after a repeated Space event");
 
   await focusByText(first, "main button.btn-primary", "Pause");
   const paused = await keyActivation(first, "Space");
