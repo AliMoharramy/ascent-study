@@ -24,6 +24,8 @@ start here, then follow the links.
 
 ## Design and decisions
 
+- [Agentic Ascent — RFC-001 (proposed)](agentic-ascent/README.md): product/UX, architecture, tool contracts and gated delivery roadmap; Persian executive summary.
+
 | Document | What it covers |
 |---|---|
 | [`adr.md`](adr.md) | Architecture decision records. **ADR-0023** explains the PostgreSQL / transaction design |
