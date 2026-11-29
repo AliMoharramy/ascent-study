@@ -1783,11 +1783,13 @@ async function verifyStateMatrix() {
         order: focus.compareDocumentPosition(core) & Node.DOCUMENT_POSITION_FOLLOWING && core.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING,
         primaryVisible: !!rect && rect.top >= 0 && rect.bottom <= window.innerHeight,
         primaryLabel: button?.innerText.trim(),
+        primaryBounds: rect ? { top: rect.top, bottom: rect.bottom } : null,
+        viewportHeight: window.innerHeight,
       };
     });
     verifyState(mobile.noOverflow, `390×${height} has no horizontal overflow`);
     verifyState(mobile.order, "mobile semantic order is focus, Core, then Quick Actions");
-    verifyState(mobile.primaryVisible, `primary Start action is visible at 390×${height}`);
+    verifyState(mobile.primaryVisible, `primary Start action is visible at 390×${height} (${mobile.primaryLabel}; bounds ${JSON.stringify(mobile.primaryBounds)}; viewport ${mobile.viewportHeight}px)`);
   }
 
   await first.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
