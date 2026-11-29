@@ -133,4 +133,3 @@ check("monthly review page", (await call("/report/monthly")).status === 200);
 console.log(failures ? `\n${failures} check(s) FAILED` : "\nsmoke test passed");
 if (failures) process.exitCode = 1;
 });
-
