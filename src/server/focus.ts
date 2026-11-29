@@ -26,7 +26,8 @@ export const startFocusInput = z.object({
   clientRequestId: z.string().max(80).nullish(),
 });
 
-type Row = typeof focusSessions.$inferSelect;
+export type FocusSessionRow = typeof focusSessions.$inferSelect;
+type Row = FocusSessionRow;
 
 const toState = (r: Row): TimerState => ({ status: r.status, startedAt: r.startedAt, pausedAt: r.pausedAt, pausedMs: r.pausedMs, endedAt: r.endedAt });
 
@@ -48,6 +49,35 @@ export interface FocusView {
   surge: boolean;
   gameDay: string;
   serverNow: string;
+}
+
+export interface FocusCompletionReceipt {
+  sessionId: string;
+  kind: FocusKind;
+  minutes: number;
+  gameDay: string;
+  endedAt: string;
+  taskAutoCompleted: boolean;
+}
+
+export function focusCompletionReceiptFrom(row: Row): FocusCompletionReceipt | null {
+  if (row.status !== "ended" || row.manual || row.minutes === null || row.endedAt === null) return null;
+  return {
+    sessionId: row.id,
+    kind: row.kind,
+    minutes: row.minutes,
+    gameDay: row.gameDay,
+    endedAt: row.endedAt,
+    taskAutoCompleted: row.taskAutoCompleted,
+  };
+}
+
+/** Reads only a persisted session owned by this user for retry reconciliation. */
+export async function completedFocusReceipt(db: Db, userId: string, sessionId: string): Promise<FocusCompletionReceipt | null> {
+  const row = (await db.select().from(focusSessions)
+    .where(and(eq(focusSessions.id, sessionId), eq(focusSessions.userId, userId)))
+    .limit(1))[0];
+  return row ? focusCompletionReceiptFrom(row) : null;
 }
 
 export function view(r: Row, now = new Date()): FocusView {

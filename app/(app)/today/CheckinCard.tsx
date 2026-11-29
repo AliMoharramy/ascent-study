@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { apiFetch } from "@/ui/client";
 import { cx, Eyebrow } from "@/ui/components";
@@ -27,6 +28,7 @@ const ESCAPES = [
 
 /** Nightly check-in ≤ 1 minute (F-LOG-05): ≤ 5 fields, one tap per answer, saves in one request. */
 export function CheckinCard({ className, initial, today }: { className?: string; initial: Checkin; today: string }) {
+  const router = useRouter();
   const [energy, setEnergy] = useState<[number | null, number | null, number | null]>([initial?.energyMorning ?? null, initial?.energyNoon ?? null, initial?.energyNight ?? null]);
   const [blocker, setBlocker] = useState(initial?.blocker ?? "");
   const [escapeMin, setEscapeMin] = useState(initial?.escapeMinutes?.toString() ?? "");
@@ -45,6 +47,7 @@ export function CheckinCard({ className, initial, today }: { className?: string;
         body: { date: today, energyMorning: energy[0], energyNoon: energy[1], energyNight: energy[2], blocker: blocker || null, escapeMinutes: escapeMin === "" ? null : Number(escapeMin), escapeKind, classAttended: klass },
       });
       setSaved(`Saved in ${r.ms} ms`);
+      router.refresh();
     } catch (x) {
       setErr((x as Error).message);
     } finally {
@@ -55,7 +58,7 @@ export function CheckinCard({ className, initial, today }: { className?: string;
   const periods = ["Morning", "Noon", "Night"] as const;
 
   return (
-    <section className={cx("card flex flex-col gap-4", className)} aria-label="Nightly check-in">
+    <section id="today-checkin" className={cx("card flex flex-col gap-4", className)} aria-label="Nightly check-in">
       <div className="flex items-center justify-between gap-3">
         <div>
           <Eyebrow className="text-purple-ink opacity-100">Nightly check-in · 1 minute</Eyebrow>

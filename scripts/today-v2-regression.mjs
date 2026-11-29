@@ -13,6 +13,7 @@ const testCase = flag("--case", "all");
 const captureStates = flag("--capture-states", null);
 const captureScenarios = flag("--capture-scenarios", null)?.split(",").filter(Boolean) ?? null;
 const captureOnly = args.includes("--capture-only");
+const captureContextual = args.includes("--capture-contextual");
 const user = process.env.QA_USER ?? "demo";
 const password = process.env.QA_PASSWORD ?? "demo-password-123";
 const browserPath = process.env.CHROME_PATH ?? "C:/Program Files/Google/Chrome/Application/chrome.exe";
@@ -20,8 +21,8 @@ const host = new URL(base).hostname;
 if (!(host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.endsWith(".localhost"))) {
   throw new Error(`Refusing to mutate a non-local account at ${host}.`);
 }
-if (!(testCase === "all" || testCase === "focus-sync" || testCase === "interactions" || testCase === "state-matrix")) {
-  throw new Error("--case must be all, focus-sync, interactions, or state-matrix.");
+if (!(testCase === "all" || testCase === "focus-sync" || testCase === "interactions" || testCase === "state-matrix" || testCase === "contextual")) {
+  throw new Error("--case must be all, focus-sync, interactions, state-matrix, or contextual.");
 }
 if (captureStates && !(captureStates === "before" || captureStates === "after")) {
   throw new Error("--capture-states must be before or after.");
@@ -32,12 +33,18 @@ if (captureOnly && (!captureStates || testCase !== "state-matrix")) {
 
 const pool = connectLocalAppDb();
 const account = await localAccount(pool, user);
+const originalRolloverHour = account.rollover_hour;
+const localHour = Number(new Intl.DateTimeFormat("en", { timeZone: account.timezone, hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+const testRolloverHour = (localHour + 16) % 24;
+await pool.query("UPDATE users SET rollover_hour = $2 WHERE id = $1", [account.id, testRolloverHour]);
+account.rollover_hour = testRolloverHour;
 const today = gameDayForAccount(account);
 const cleanupFixtures = await seedTodayVisualFixtures(pool, account.id, today);
 let restoreRestDay = async () => {};
 let restoreCore = async () => {};
 let restoreQueues = async () => {};
 let restoreOpenLoop = async () => {};
+let restoreRollover = async () => { await pool.query("UPDATE users SET rollover_hour = $2 WHERE id = $1", [account.id, originalRolloverHour]); };
 let originalTheme = null;
 
 function addDaysIso(day, offset) {
@@ -46,26 +53,41 @@ function addDaysIso(day, offset) {
   return date.toISOString().slice(0, 10);
 }
 
-const login = await fetch(`${base}/api/auth/login`, {
-  method: "POST",
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify({ username: user, password }),
-});
-if (!login.ok) throw new Error(`Login failed (${login.status}); seed a disposable local QA account first.`);
-const cookies = login.headers.getSetCookie().map((cookie) => {
-  const [pair] = cookie.split(";");
-  const split = pair.indexOf("=");
-  return { name: pair.slice(0, split), value: pair.slice(split + 1), url: base };
-});
-const csrf = cookies.find(({ name }) => name === "ascent_csrf")?.value;
-const browser = await puppeteer.launch({
-  executablePath: browserPath,
-  headless: "new",
-  args: ["--no-sandbox", "--force-device-scale-factor=1"],
-});
-const first = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-const secondContext = await browser.createBrowserContext();
-const second = await secondContext.newPage();
+let cookies = [];
+let csrf = null;
+let browser = null;
+let first = null;
+let secondContext = null;
+let second = null;
+try {
+  const login = await fetch(`${base}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: user, password }),
+  });
+  if (!login.ok) throw new Error(`Login failed (${login.status}); seed a disposable local QA account first.`);
+  cookies = login.headers.getSetCookie().map((cookie) => {
+    const [pair] = cookie.split(";");
+    const split = pair.indexOf("=");
+    return { name: pair.slice(0, split), value: pair.slice(split + 1), url: base };
+  });
+  csrf = cookies.find(({ name }) => name === "ascent_csrf")?.value;
+  browser = await puppeteer.launch({
+    executablePath: browserPath,
+    headless: "new",
+    args: ["--no-sandbox", "--force-device-scale-factor=1"],
+  });
+  first = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  secondContext = await browser.createBrowserContext();
+  second = await secondContext.newPage();
+} catch (error) {
+  await restoreRollover();
+  await cleanupFixtures();
+  await secondContext?.close().catch(() => undefined);
+  await browser?.close().catch(() => undefined);
+  await pool.end();
+  throw error;
+}
 let rscRequests = 0;
 let focusGetRequests = 0;
 first.on("request", (request) => {
@@ -96,6 +118,14 @@ async function captureState(name) {
   const dir = path.resolve("docs/screenshots/today-v2/r1", captureStates, "scenarios");
   fs.mkdirSync(dir, { recursive: true });
   await first.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
+  await first.evaluate(() => window.scrollTo(0, 0));
+  await first.screenshot({ path: path.join(dir, `${name}.png`), fullPage: true, type: "png" });
+}
+
+async function captureContextualState(name) {
+  if (!captureContextual) return;
+  const dir = path.resolve("docs/screenshots/today-v2/r2/contextual");
+  fs.mkdirSync(dir, { recursive: true });
   await first.evaluate(() => window.scrollTo(0, 0));
   await first.screenshot({ path: path.join(dir, `${name}.png`), fullPage: true, type: "png" });
 }
@@ -264,6 +294,121 @@ async function verifyFocusSync() {
   console.log("PASS F01 delayed poll cannot overwrite a newer local session action.");
 }
 
+async function verifyContextualRecommendations() {
+  const cases = [
+    ["video", "post-learning"],
+    ["tests", "post-tests"],
+    ["review", "post-review"],
+    ["analysis", "post-analysis"],
+    ["forge", "post-forge"],
+    ["other", "post-other"],
+  ];
+  const completionRecommendationId = async () => await first.$eval(
+    ".today-focus [data-reason-code='confirmed-focus-completion']",
+    (element) => element.getAttribute("data-action-id"),
+  ).catch(() => null);
+  const startFromToday = async (kind) => {
+    await first.evaluate((selectedKind) => {
+      const details = document.querySelector(".today-focus details");
+      if (details) details.open = true;
+      const option = [...document.querySelectorAll(".today-focus details button[aria-pressed]")]
+        .find((button) => button.textContent.trim().toLowerCase() === selectedKind);
+      option?.click();
+    }, kind);
+    await first.click("#focus-start");
+    await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+    return (await focusState(first)).session;
+  };
+  const dismissRecommendation = async () => {
+    await first.evaluate(() => {
+      const button = [...document.querySelectorAll(".today-focus [aria-label='Archie recommendation'] button")]
+        .find((candidate) => candidate.textContent.trim() === "Dismiss");
+      button?.click();
+    });
+    await first.waitForFunction(() => !document.querySelector(".today-focus [data-reason-code='confirmed-focus-completion']"), { timeout: 3_000 });
+  };
+
+  assert.equal((await focusState(first)).session, null, "contextual completion checks start with an idle session");
+  for (const [kind, expectedAction] of cases) {
+    await startFromToday(kind);
+    await first.evaluate(() => {
+      const button = [...document.querySelectorAll(".today-focus button")]
+        .find((candidate) => candidate.textContent.trim().startsWith("Finish"));
+      button?.click();
+    });
+    await first.waitForSelector(`.today-focus [data-action-id='${expectedAction}']`, { timeout: 5_000 });
+    const session = (await focusState(first)).session;
+    assert.equal(session, null, `${kind} completion leaves no open session`);
+    assert.equal((await first.$$(`.today-focus [data-action-id='${expectedAction}']`)).length, 1, `${kind} completion is shown once`);
+    if (kind === "video") {
+      const actionText = await first.$eval(`.today-focus [data-action-id='${expectedAction}']`, (element) => element.textContent ?? "");
+      assert.match(actionText, /session was saved/i, "the suggestion follows a persisted completion receipt");
+      await captureContextualState("completion-video-desktop");
+      await first.setViewport({ width: 390, height: 844, deviceScaleFactor: 1 });
+      const mobileLayout = await first.evaluate(() => ({
+        noOverflow: document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+        recommendationVisible: !!document.querySelector('.today-focus [data-action-id="post-learning"]'),
+      }));
+      assert.equal(mobileLayout.noOverflow, true, "the completion suggestion has no horizontal overflow on mobile");
+      assert.equal(mobileLayout.recommendationVisible, true);
+      await captureContextualState("completion-video-mobile-390x844");
+      await first.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
+    }
+    await dismissRecommendation();
+  }
+
+  await startFromToday("other");
+  const discardDialog = new Promise((resolve) => first.once("dialog", (dialog) => void dialog.accept().then(resolve)));
+  await first.click('.today-focus button[title="Discard session"]');
+  await discardDialog;
+  await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session === null, { timeout: 5_000 });
+  assert.equal(await completionRecommendationId(), null, "ordinary discard does not create a completion suggestion");
+
+  const autoCompleted = await startFromToday("video");
+  await pool.query("UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2", [autoCompleted.id, account.id]);
+  await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await first.waitForSelector(".today-focus [data-action-id='post-learning']", { timeout: 10_000 });
+  const exactReceipt = await request(first, `/api/focus?sessionId=${encodeURIComponent(autoCompleted.id)}`);
+  assert.equal(exactReceipt.payload.completion?.sessionId, autoCompleted.id, "the automatic 25-minute block has an exact persisted completion receipt");
+  assert.equal((await first.$$('.today-focus [data-action-id="post-learning"]')).length, 1, "automatic completion retries do not duplicate the suggestion");
+  await dismissRecommendation();
+
+  const discardCompleted = await startFromToday("tests");
+  await pool.query("UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2", [discardCompleted.id, account.id]);
+  const blockDiscardDialog = new Promise((resolve) => first.once("dialog", (dialog) => void dialog.accept().then(resolve)));
+  await first.click('.today-focus button[title="Discard session"]');
+  await blockDiscardDialog;
+  await first.waitForSelector(".today-focus [data-action-id='post-tests']", { timeout: 5_000 });
+  assert.equal((await focusState(first)).session, null, "discard at the completed-block boundary records and ends the block");
+
+  const oldReceipt = await request(first, `/api/focus?sessionId=${encodeURIComponent(discardCompleted.id)}`);
+  assert.equal(oldReceipt.payload.completion?.sessionId, discardCompleted.id, "a completed discard can be reconciled by its exact session ID");
+  const newSession = await request(second, "/api/focus", { action: "start", kind: "review", clientRequestId: `today-v2-r2-replacement-${crypto.randomUUID()}` });
+  assert.equal(newSession.ok, true);
+  await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+  assert.equal(await completionRecommendationId(), null, "a newer session suppresses the prior completion suggestion");
+  await request(second, "/api/focus", { action: "discard" });
+  await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session === null, { timeout: 5_000 });
+
+  await startFromToday("video");
+  const cleanupDialog = new Promise((resolve) => first.once("dialog", (dialog) => void dialog.accept().then(resolve)));
+  await first.click('.today-focus button[title="Discard session"]');
+  await cleanupDialog;
+  await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session === null, { timeout: 5_000 });
+  await first.reload({ waitUntil: "networkidle0" });
+  assert.equal(await completionRecommendationId(), null, "a reload does not replay an old completion prompt");
+
+  await first.goto(`${base}/focus`, { waitUntil: "networkidle0" });
+  await first.click("main button.btn-primary");
+  await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+  await first.click("main button.btn-ghost");
+  await first.waitForFunction(() => location.pathname === "/today", { timeout: 8_000 });
+  await first.waitForSelector('.today-focus [data-action-id="post-learning"]', { timeout: 5_000 });
+  console.log("PASS contextual focus guidance: six kinds, manual completion, ordinary discard, 25-minute completion, block discard, stale suppression, and fullscreen handoff.");
+}
+
 async function verifyKeyboardAndQuickActions() {
   const disclosures = [
     ".today-focus details > summary",
@@ -426,13 +571,15 @@ async function verifyStateMatrix() {
     restoreOpenLoop = async () => { await pool.query("DELETE FROM day_closes WHERE id = $1", [id]); };
   }
   await first.reload({ waitUntil: "networkidle0" });
-  const coachCopy = await first.$eval(".today-coach", (element) => element.textContent ?? "");
+  const guidance = await first.$eval('.today-focus [aria-label="Archie recommendation"]', (element) => ({
+    text: element.textContent ?? "",
+    title: element.querySelector("h3")?.textContent?.trim() ?? "",
+  }));
   const agendaCopy = await first.$eval(".today-agenda", (element) => element.textContent ?? "");
-  const openLoop = "Yesterday's Core slipped. A small Comeback today closes the loop — never miss twice.";
-  verifyState(coachCopy.includes(openLoop), "Archie remains the authoritative Open Loop recommendation");
-  verifyState(!agendaCopy.includes(openLoop), "Daily Agenda does not repeat the Open Loop recommendation");
-  verifyState((await first.$eval(".today-command-grid", (element) => element.textContent ?? "")).split(openLoop).length - 1 === 1, "Open Loop appears once");
-  verifyState(Boolean(await first.$(".today-coach a[href='/run']")), "Mini-run access remains in Archie Coach");
+  verifyState(Boolean(guidance.title), "Archie exposes one contextual recommendation for the updated Open Loop state");
+  verifyState(!agendaCopy.includes(guidance.title), "Daily Agenda does not repeat Archie’s recommendation");
+  verifyState((await first.$eval(".today-command-grid", (element) => element.textContent ?? "")).split(guidance.title).length - 1 === 1, "the contextual recommendation appears once");
+  verifyState(Boolean(await first.$(".today-coach a[href='/run']")), "Mini-run remains an optional activity outside the recommendation");
   await captureState("open-loop");
   await restoreOpenLoop();
   restoreOpenLoop = async () => {};
@@ -563,12 +710,14 @@ try {
   if (testCase === "all" || testCase === "focus-sync") await verifyFocusSync();
   if (testCase === "all" || testCase === "interactions") await verifyKeyboardAndQuickActions();
   if (testCase === "all" || testCase === "state-matrix") await verifyStateMatrix();
+  if (testCase === "all" || testCase === "contextual") await verifyContextualRecommendations();
 } finally {
   await restoreQueues();
   await restoreCore();
   await restoreOpenLoop();
   await restoreRestDay();
   await cleanupFixtures();
+  await restoreRollover();
   if (originalTheme?.theme) {
     await first.evaluate(async ({ csrfToken, theme }) => {
       await fetch("/api/prefs", {

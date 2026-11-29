@@ -25,7 +25,7 @@ export function QuickActions({ today, testLog }: { today: string; testLog: React
   }, [testsOpen]);
 
   return (
-    <section className="card flex flex-col gap-3" aria-label="Quick actions">
+    <section id="today-quick-actions" className="card flex flex-col gap-3" aria-label="Quick actions">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <Eyebrow>Quick actions</Eyebrow>

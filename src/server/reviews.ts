@@ -35,6 +35,13 @@ export async function getNightly(db: Db, userId: string, day: string) {
   return { saved: r ? (JSON.parse(r.json) as z.output<typeof nightlyInput>) : null, checklist: (await getKv<string[]>(db, userId, "review.env_checklist", DEFAULT_ENV_CHECKLIST)), quests: (await questsForDay(db, userId, day)) };
 }
 
+/** Status-only Today projection. Keeps reflection text on the dedicated Review route. */
+export async function hasNightlyReview(db: Db, userId: string, day: string): Promise<boolean> {
+  return !!(await db.select({ id: reviews.id }).from(reviews)
+    .where(and(eq(reviews.userId, userId), eq(reviews.kind, "nightly"), eq(reviews.date, day)))
+    .limit(1))[0];
+}
+
 async function upsertReview(db: Db, userId: string, kind: "nightly" | "weekly" | "monthly", date: string, json: unknown) {
   return await withUserTransaction(db, userId, async (tx) => {
   const now = nowIso();

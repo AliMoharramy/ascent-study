@@ -5,7 +5,8 @@ import path from "node:path";
 import zlib from "node:zlib";
 
 const BUDGET_KB = 200;
-const manifestPath = path.join(".next", "app-build-manifest.json");
+const buildDir = process.platform === "win32" ? ".next-win" : ".next";
+const manifestPath = path.join(buildDir, "app-build-manifest.json");
 if (!fs.existsSync(manifestPath)) {
   console.error("No .next/app-build-manifest.json — run `npm run build` first.");
   process.exit(1);
@@ -22,7 +23,7 @@ if (files.size === 0) {
 let total = 0;
 const rows = [];
 for (const f of [...files].sort()) {
-  const gz = zlib.gzipSync(fs.readFileSync(path.join(".next", f)), { level: 9 }).length;
+  const gz = zlib.gzipSync(fs.readFileSync(path.join(buildDir, f)), { level: 9 }).length;
   total += gz;
   rows.push({ file: f, gzipKB: (gz / 1024).toFixed(1) });
 }

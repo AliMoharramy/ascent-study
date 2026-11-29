@@ -2,13 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { isFocusBlockDue } from "@/domain/timer";
-import type { FocusView } from "@/server/focus";
+import type { FocusCompletionReceipt, FocusView } from "@/server/focus";
 import { apiFetch } from "@/ui/client";
 
 export interface FocusBlockResult {
   session: FocusView | null;
   blockCompleted: boolean;
   taskAutoCompleted: boolean;
+  completion?: FocusCompletionReceipt | null;
   todayMinutes?: number;
 }
 
