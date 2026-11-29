@@ -63,7 +63,7 @@ npm run smoke
 npm run test:qa:isolation
 ```
 
-`--case`, `--capture-states`, `--capture-scenarios`, `--capture-only`, and `--capture-contextual` remain available for the Today V2 regression. Screenshot runners accept `--out` and Today screenshots accept `--tag`. `smoke.mjs` uses an existing marked QA account; it no longer creates or assumes a `smoke` user.
+`--case`, `--capture-states`, `--capture-scenarios`, `--capture-only`, and `--capture-contextual` remain available for the Today V2 regression. Screenshot runners accept `--out` and Today screenshots accept `--tag`. `smoke.mjs` uses an existing marked QA account; it no longer creates or assumes a `smoke` user. If page checks need onboarding, it temporarily enables the onboarding profile with a scoped database write, then restores the original row (or removes the new row) during cleanup without creating domain events.
 
 ## Safety and cleanup
 
@@ -72,3 +72,4 @@ Before login or fixture writes, the runner reads the direct PostgreSQL marker an
 The app also rechecks its own database identity and authenticated account on every mutating API request. Direct fixture writes recheck the database and app identity, and SQL writes must include the QA account or a tracked run-owned ID. A PostgreSQL advisory lock allows only one QA runner per environment. Focus starts and manual focus events receive run-tagged request IDs, allowing cleanup to recover a committed write even if the browser never received its response. Cleanup revalidates the same identities before each callback. Today V2 cleanup only discards tracked session IDs with `expectedSessionId` and reverses completed sessions through their exact event receipt. An unrelated open session is left untouched and blocks the run. Cleanup failures name the unresolved fixture and cause the command to fail.
 
 Authentication and domain events remain append-only audit records. Cleanup reverses eligible domain effects and removes exact synthetic fixture rows; it does not delete audit history.
+
