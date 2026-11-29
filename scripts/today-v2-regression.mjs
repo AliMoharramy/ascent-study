@@ -21,8 +21,8 @@ const host = new URL(base).hostname;
 if (!(host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.endsWith(".localhost"))) {
   throw new Error(`Refusing to mutate a non-local account at ${host}.`);
 }
-if (!(testCase === "all" || testCase === "focus-sync" || testCase === "interactions" || testCase === "state-matrix" || testCase === "contextual")) {
-  throw new Error("--case must be all, focus-sync, interactions, state-matrix, or contextual.");
+if (!(testCase === "all" || testCase === "focus-sync" || testCase === "interactions" || testCase === "state-matrix" || testCase === "contextual" || testCase === "concurrency")) {
+  throw new Error("--case must be all, focus-sync, interactions, state-matrix, contextual, or concurrency.");
 }
 if (captureStates && !(captureStates === "before" || captureStates === "after")) {
   throw new Error("--capture-states must be before or after.");
@@ -351,6 +351,378 @@ async function verifySessionMutationIdentity() {
     assert.equal(cleanup.ok, true, `replacement B is cleaned up after stale ${operation}`);
   }
   console.log("PASS F02 pause, resume, stop, discard and idle mutations are atomically bound to the expected session ID.");
+}
+
+async function verifyIdleSessionLifecycle() {
+  for (const mode of ["today", "focus"]) {
+    await first.goto(`${base}/${mode}`, { waitUntil: "networkidle0" });
+    assert.equal((await focusState(second)).session, null, `${mode} idle lifecycle starts without an open session`);
+    if (mode === "focus") await first.click("main button.btn-primary");
+    else await first.click("#focus-start");
+    await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+    const sessionA = (await focusState(second)).session;
+    assert.ok(sessionA?.id, `${mode} idle warning belongs to a persisted session A`);
+
+    await first.evaluate(() => {
+      const originalDateNow = Date.now;
+      let offset = 0;
+      Date.now = () => originalDateNow() + offset;
+      window.__r2IdleClock = {
+        advance: (milliseconds) => { offset += milliseconds; },
+        restore: () => { Date.now = originalDateNow; delete window.__r2IdleClock; },
+      };
+    });
+
+    let sessionBId = null;
+    try {
+      await first.evaluate(() => window.__r2IdleClock.advance(300_001));
+      await first.waitForSelector('[role="alertdialog"][aria-label="Still there?"]', { timeout: 8_000 });
+
+      const endedA = await request(second, "/api/focus", {
+        action: "stop",
+        expectedSessionId: sessionA.id,
+      });
+      assert.equal(endedA.ok, true, `${mode} second client ends A before the old idle timeout expires`);
+      const replacement = await request(second, "/api/focus", {
+        action: "start",
+        kind: "review",
+        taskTitle: `R2 ${mode} replacement session B`,
+        clientRequestId: `today-v2-r2-idle-${mode}-${crypto.randomUUID()}`,
+      });
+      assert.equal(replacement.ok, true, `${mode} second client starts B without the first client observing an idle state`);
+      sessionBId = replacement.payload.session.id;
+
+      await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      const surface = mode === "focus" ? "main" : ".today-focus";
+      await first.waitForFunction(({ surface, title }) =>
+        document.querySelector(surface)?.innerText.includes(title),
+      { timeout: 8_000 }, { surface, title: `R2 ${mode} replacement session B` });
+      assert.equal(await first.$('[role="alertdialog"][aria-label="Still there?"]'), null, `${mode} B does not inherit A's idle warning`);
+      const renderedB = await first.$eval(surface, (element) => element.innerText);
+      assert.match(renderedB, mode === "focus" ? /Live/ : /Running/, `${mode} renders B as running after synchronization`);
+      assert.ok(renderedB.includes(`R2 ${mode} replacement session B`), `${mode} renders B's task association`);
+      assert.equal((await focusState(second)).session?.id, sessionBId, `${mode} server still owns B`);
+
+      // Let A's former warning age past its 60-second timeout. B has only been idle for that interval.
+      await first.evaluate(() => window.__r2IdleClock.advance(61_001));
+      await new Promise((resolve) => setTimeout(resolve, 5_500));
+      const afterStaleTimeout = (await focusState(second)).session;
+      assert.equal(afterStaleTimeout?.id, sessionBId, `${mode} stale A work cannot retarget B`);
+      assert.equal(afterStaleTimeout?.status, "running", `${mode} B stays running until its own five-minute inactivity threshold`);
+      assert.equal(afterStaleTimeout?.taskTitle, `R2 ${mode} replacement session B`, `${mode} stale idle work preserves B's task association`);
+      assert.equal(await first.$('[role="alertdialog"][aria-label="Still there?"]'), null, `${mode} B does not inherit A's inactivity duration`);
+
+      // B's own inactivity still follows the existing five-minute warning plus one-minute pause thresholds.
+      await first.evaluate(() => window.__r2IdleClock.advance(240_001));
+      await first.waitForSelector('[role="alertdialog"][aria-label="Still there?"]', { timeout: 8_000 });
+      assert.equal((await focusState(second)).session?.status, "running", `${mode} B remains running while its own warning is open`);
+      await first.evaluate(() => window.__r2IdleClock.advance(60_001));
+      await first.waitForFunction(async (sessionId) => {
+        const current = (await (await fetch("/api/focus")).json()).session;
+        return current?.id === sessionId && current.status === "paused";
+      }, { timeout: 8_000 }, sessionBId);
+      const pausedB = (await focusState(second)).session;
+      assert.equal(pausedB?.id, sessionBId, `${mode} genuine inactivity pauses B itself`);
+      assert.equal(pausedB?.status, "paused", `${mode} genuine inactivity is persisted as paused`);
+      assert.equal(pausedB?.taskTitle, `R2 ${mode} replacement session B`, `${mode} genuine idle pause preserves B's task association`);
+      assert.equal(await first.$('[role="alertdialog"][aria-label="Still there?"]'), null, `${mode} warning clears after B is paused`);
+      const pausedSurface = await first.$eval(surface, (element) => element.innerText);
+      assert.ok(pausedSurface.includes(`R2 ${mode} replacement session B`), `${mode} paused UI still identifies B`);
+    } finally {
+      await first.evaluate(() => window.__r2IdleClock?.restore()).catch(() => undefined);
+      const current = await focusState(second).catch(() => null);
+      if (current?.session) {
+        await request(second, "/api/focus", {
+          action: "discard",
+          expectedSessionId: current.session.id,
+        }).catch(() => null);
+      }
+      await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))).catch(() => undefined);
+    }
+  }
+  console.log("PASS R2-F01 A→B idle warning reset and genuine inactivity pause in Today and Fullscreen Focus.");
+}
+
+async function verifyTodayMutationSerialization() {
+  const cookieHeader = cookies.map(({ name, value }) => `${name}=${name === "ascent_csrf" ? csrf : value}`).join("; ");
+
+  const holdFocusAction = async (action, reconciliationSessionId = null) => {
+    let mutationClaimed = false;
+    let reconciliationClaimed = false;
+    let heldMutation = null;
+    let heldReconciliation = null;
+    let resolveMutation;
+    let resolveReconciliation;
+    const mutationReady = new Promise((resolve) => { resolveMutation = resolve; });
+    const reconciliationReady = reconciliationSessionId
+      ? new Promise((resolve) => { resolveReconciliation = resolve; })
+      : Promise.resolve();
+    await first.setRequestInterception(true);
+    const interceptor = async (intercepted) => {
+      const url = new URL(intercepted.url());
+      if (intercepted.method() === "POST" && url.pathname === "/api/focus" && !mutationClaimed) {
+        let payload;
+        try { payload = JSON.parse(intercepted.postData() ?? "{}"); } catch { payload = {}; }
+        if (payload.action === action) {
+          mutationClaimed = true;
+          const forwarded = await fetch(intercepted.url(), {
+            method: "POST",
+            headers: { cookie: cookieHeader, "x-csrf-token": csrf, "content-type": "application/json" },
+            body: intercepted.postData(),
+          });
+          heldMutation = { intercepted, status: forwarded.status, body: await forwarded.text() };
+          resolveMutation();
+          return;
+        }
+      }
+      if (
+        reconciliationSessionId &&
+        !reconciliationClaimed &&
+        intercepted.method() === "GET" &&
+        url.pathname === "/api/focus" &&
+        url.searchParams.get("sessionId") === reconciliationSessionId
+      ) {
+        reconciliationClaimed = true;
+        const forwarded = await fetch(intercepted.url(), { headers: { cookie: cookieHeader } });
+        heldReconciliation = { intercepted, status: forwarded.status, body: await forwarded.text() };
+        resolveReconciliation();
+        return;
+      }
+      await intercepted.continue();
+    };
+    first.on("request", interceptor);
+    return {
+      mutationReady,
+      reconciliationReady,
+      mutation: () => heldMutation,
+      reconciliation: () => heldReconciliation,
+      releaseMutation: async () => heldMutation.intercepted.respond({
+        status: heldMutation.status,
+        contentType: "application/json",
+        body: heldMutation.body,
+      }),
+      releaseReconciliation: async () => heldReconciliation.intercepted.respond({
+        status: heldReconciliation.status,
+        contentType: "application/json",
+        body: heldReconciliation.body,
+      }),
+      cleanup: async () => {
+        first.off("request", interceptor);
+        if (heldMutation && !heldMutation.intercepted.isInterceptResolutionHandled()) await heldMutation.intercepted.abort().catch(() => undefined);
+        if (heldReconciliation && !heldReconciliation.intercepted.isInterceptResolutionHandled()) await heldReconciliation.intercepted.abort().catch(() => undefined);
+        await first.setRequestInterception(false).catch(() => undefined);
+      },
+    };
+  };
+
+  await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
+  assert.equal((await focusState(second)).session, null, "Today serialization checks start idle");
+
+  // A held Start response leaves the UI visually idle. Repeated global Space events must still be serialized.
+  const startHeld = await holdFocusAction("start");
+  const beforeStart = focusPostRequests;
+  try {
+    await pressOnBody(first, "Space");
+    await Promise.race([startHeld.mutationReady, new Promise((_, reject) => setTimeout(() => reject(new Error("delayed Today Start was not intercepted")), 5_000))]);
+    const started = JSON.parse(startHeld.mutation().body);
+    assert.equal(startHeld.mutation().status, 200, "the delayed Start is persisted once");
+    await first.keyboard.press("Space");
+    await first.keyboard.press("Space");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(focusPostRequests - beforeStart, 1, "rapid repeated Space cannot overlap a delayed Start");
+    assert.equal((await focusState(second)).session?.id, started.session.id, "the server has exactly the first Start session");
+    await startHeld.releaseMutation();
+  } finally {
+    await startHeld.cleanup();
+  }
+  await first.waitForFunction(() => document.querySelector(".today-focus")?.innerText.includes("Running"), { timeout: 5_000 });
+  const sessionA = (await focusState(second)).session;
+  assert.ok(sessionA?.id, "Today Start response reconciles to its persisted session");
+
+  const mutateWithRepeatedSpace = async (action, expectedStatus) => {
+    const held = await holdFocusAction(action);
+    const before = focusPostRequests;
+    try {
+      await pressOnBody(first, "Space");
+      await Promise.race([held.mutationReady, new Promise((_, reject) => setTimeout(() => reject(new Error(`Today ${action} was not intercepted`)), 5_000))]);
+      const body = JSON.parse(held.mutation().body);
+      assert.equal(body.session?.status, expectedStatus, `Today ${action} persists the intended state`);
+      assert.equal(body.session?.id, sessionA.id, `Today ${action} stays on session A`);
+      await first.keyboard.press("Space");
+      await first.keyboard.press("Space");
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert.equal(focusPostRequests - before, 1, `repeated Space cannot overlap Today ${action}`);
+      assert.equal((await focusState(second)).session?.status, expectedStatus, `Today ${action} persists only one state transition`);
+      await held.releaseMutation();
+    } finally {
+      await held.cleanup();
+    }
+    await first.waitForFunction((status) => {
+      const text = document.querySelector(".today-focus")?.innerText ?? "";
+      return status === "running" ? /Running/.test(text) : /Paused/.test(text);
+    }, { timeout: 5_000 }, expectedStatus);
+  };
+  await mutateWithRepeatedSpace("pause", "paused");
+  await mutateWithRepeatedSpace("resume", "running");
+
+  // Duplicate Finish activations are blocked, and the guard remains held during exact receipt reconciliation.
+  const stopHeld = await holdFocusAction("stop", sessionA.id);
+  const beforeStop = focusPostRequests;
+  try {
+    await first.evaluate(() => {
+      const finish = [...document.querySelectorAll(".today-focus section[aria-label='Focus session'] button")]
+        .find((button) => button.textContent.trim().startsWith("Finish"));
+      if (!finish) throw new Error("Today Finish control is missing");
+      finish.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      finish.disabled = false;
+      finish.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await Promise.race([stopHeld.mutationReady, new Promise((_, reject) => setTimeout(() => reject(new Error("Today Finish was not intercepted")), 5_000))]);
+    assert.equal(stopHeld.mutation().status, 200, "Finish persists before its response is held");
+    await stopHeld.releaseMutation();
+    await Promise.race([stopHeld.reconciliationReady, new Promise((_, reject) => setTimeout(() => reject(new Error("Today receipt reconciliation was not intercepted")), 5_000))]);
+    const receipt = JSON.parse(stopHeld.reconciliation().body).completion;
+    assert.equal(receipt?.sessionId, sessionA.id, "Finish reconciles the exact persisted completion receipt");
+    await pressOnBody(first, "Space");
+    await first.keyboard.press("Space");
+    assert.equal(focusPostRequests - beforeStop, 1, "Today stays locked while the exact completion receipt is delayed");
+    await stopHeld.releaseReconciliation();
+  } finally {
+    await stopHeld.cleanup();
+  }
+  await first.waitForSelector('.today-focus [data-reason-code="confirmed-focus-completion"]', { timeout: 5_000 });
+  assert.equal((await focusState(second)).session, null, "Finish reconciliation leaves no open session");
+
+  // Discard also uses a synchronous guard even when both clicks land before React disables the button.
+  await first.evaluate(() => {
+    window.__r2OriginalConfirm = window.confirm;
+    window.confirm = () => true;
+  });
+  try {
+    await first.click("#focus-start");
+    await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+    const discardedSession = (await focusState(second)).session;
+    const discardHeld = await holdFocusAction("discard", discardedSession.id);
+    const beforeDiscard = focusPostRequests;
+    try {
+      await first.evaluate(() => {
+        const discard = document.querySelector('.today-focus button[title="Discard session"]');
+        if (!discard) throw new Error("Today Discard control is missing");
+        discard.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        discard.disabled = false;
+        discard.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await Promise.race([discardHeld.mutationReady, new Promise((_, reject) => setTimeout(() => reject(new Error("Today Discard was not intercepted")), 5_000))]);
+      assert.equal(discardHeld.mutation().status, 200, "Discard persists before its response is held");
+      await discardHeld.releaseMutation();
+      await Promise.race([discardHeld.reconciliationReady, new Promise((_, reject) => setTimeout(() => reject(new Error("Today Discard reconciliation was not intercepted")), 5_000))]);
+      await first.evaluate(() => {
+        const discard = document.querySelector('.today-focus button[title="Discard session"]');
+        if (discard) {
+          discard.disabled = false;
+          discard.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        }
+      });
+      assert.equal(focusPostRequests - beforeDiscard, 1, "repeated Discard cannot overlap while exact reconciliation is pending");
+      await discardHeld.releaseReconciliation();
+    } finally {
+      await discardHeld.cleanup();
+    }
+    await first.waitForSelector("#focus-start", { timeout: 5_000 });
+    assert.equal((await focusState(second)).session, null, "Discard reconciliation leaves no open session");
+  } finally {
+    await first.evaluate(() => { window.confirm = window.__r2OriginalConfirm; delete window.__r2OriginalConfirm; });
+  }
+
+  // A failed mutation must release the guard so a later Start can recover.
+  for (const failure of ["conflict", "rejection", "network"]) {
+    await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
+    assert.equal((await focusState(second)).session, null, `Today ${failure} recovery starts idle`);
+    let interceptor;
+    let resolveAttempt;
+    const attemptReady = new Promise((resolve) => { resolveAttempt = resolve; });
+    await first.setRequestInterception(true);
+    interceptor = async (intercepted) => {
+      const url = new URL(intercepted.url());
+      if (intercepted.method() === "POST" && url.pathname === "/api/focus") {
+        let payload;
+        try { payload = JSON.parse(intercepted.postData() ?? "{}"); } catch { payload = {}; }
+        if (payload.action === "start") {
+          if (failure === "conflict") {
+            const response = await fetch(intercepted.url(), {
+              method: "POST",
+              headers: { cookie: cookieHeader, "x-csrf-token": csrf, "content-type": "application/json" },
+              body: intercepted.postData(),
+            });
+            resolveAttempt({ request: intercepted, status: response.status, body: await response.text() });
+          } else if (failure === "rejection") {
+            resolveAttempt({ request: intercepted });
+            await intercepted.respond({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "qa-rejection", message: "Simulated rejected Start" } }) });
+          } else {
+            await intercepted.abort("failed").catch(() => undefined);
+            resolveAttempt({ request: intercepted });
+          }
+          return;
+        }
+      }
+      await intercepted.continue();
+    };
+    first.on("request", interceptor);
+    const before = focusPostRequests;
+    let externalSession = null;
+    try {
+      if (failure === "conflict") {
+        const replacement = await request(second, "/api/focus", {
+          action: "start",
+          kind: "review",
+          taskTitle: "R2 externally started replacement B",
+          clientRequestId: `today-v2-r2-start-conflict-${crypto.randomUUID()}`,
+        });
+        assert.equal(replacement.ok, true, "the external client creates replacement B before the stale Today Start is sent");
+        externalSession = replacement.payload.session;
+      }
+      await first.click("#focus-start");
+      const failed = await Promise.race([attemptReady, new Promise((_, reject) => setTimeout(() => reject(new Error(`Today ${failure} Start was not intercepted`)), 5_000))]);
+      if (failure === "conflict") assert.equal(failed.status, 409, "stale Today Start receives a server conflict");
+      if (failure === "conflict") await failed.request.respond({
+        status: failed.status,
+        contentType: "application/json",
+        body: failed.body,
+      });
+      first.off("request", interceptor);
+      await first.setRequestInterception(false);
+
+      if (externalSession) {
+        await first.waitForFunction((taskTitle) => document.querySelector(".today-focus")?.innerText.includes(taskTitle), { timeout: 5_000 }, externalSession.taskTitle);
+        assert.equal((await focusState(second)).session?.id, externalSession.id, "conflict recovery synchronizes the externally started replacement");
+        await request(second, "/api/focus", { action: "discard", expectedSessionId: externalSession.id });
+        await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await first.waitForSelector("#focus-start", { timeout: 5_000 });
+      } else {
+        await first.waitForSelector("#focus-start:not(:disabled)", { timeout: 5_000 });
+        assert.equal((await focusState(second)).session, null, `${failure} leaves no persisted session to recover from`);
+      }
+
+      const retryBefore = focusPostRequests;
+      await first.click("#focus-start");
+      await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+      assert.equal(focusPostRequests - retryBefore, 1, `Today Start succeeds after ${failure} releases the guard`);
+      const recovered = (await focusState(second)).session;
+      await request(second, "/api/focus", { action: "discard", expectedSessionId: recovered.id });
+    } finally {
+      first.off("request", interceptor);
+      await first.setRequestInterception(false).catch(() => undefined);
+      const current = await focusState(second).catch(() => null);
+      if (current?.session) await request(second, "/api/focus", { action: "discard", expectedSessionId: current.session.id }).catch(() => null);
+    }
+    assert.equal(focusPostRequests - before, 2, `${failure} recovery records one failed Start and one successful retry`);
+  }
+
+  await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
+  await first.waitForSelector("#focus-start", { timeout: 5_000 });
+  assert.equal((await focusState(first)).session, null, "Today serialization cleanup leaves the shared browser idle for later regressions");
+
+  console.log("PASS R2-F02 Today Start/Pause/Resume/Finish serialization, repeated Discard, held receipt reconciliation, and failure recovery.");
 }
 
 async function verifyDelayedReconciliationAndHandoff() {
@@ -693,7 +1065,7 @@ async function verifyContextualRecommendations() {
     (element) => element.getAttribute("data-action-id"),
   ).catch(() => null);
   const startFromToday = async (kind) => {
-    await first.waitForSelector("#focus-start", { timeout: 5_000 });
+    await first.waitForSelector("#focus-start:not(:disabled)", { timeout: 5_000 });
     await first.evaluate((selectedKind) => {
       const details = document.querySelector(".today-focus details");
       if (details) details.open = true;
@@ -702,7 +1074,16 @@ async function verifyContextualRecommendations() {
       option?.click();
     }, kind);
     await first.click("#focus-start");
-    await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+    try {
+      await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+    } catch (cause) {
+      const diagnostic = await first.evaluate(async () => ({
+        state: await (await fetch("/api/focus")).json(),
+        text: document.querySelector(".today-focus")?.innerText,
+        startDisabled: document.querySelector("#focus-start")?.disabled,
+      }));
+      throw new Error(`Today ${kind} Start did not persist: ${JSON.stringify(diagnostic)}`, { cause });
+    }
     return (await focusState(first)).session;
   };
   const dismissRecommendation = async () => {
@@ -1305,6 +1686,10 @@ try {
   if (testCase === "all" || testCase === "focus-sync") {
     await verifyFocusSync();
     await verifySessionMutationIdentity();
+  }
+  if (testCase === "all" || testCase === "concurrency") {
+    await verifyIdleSessionLifecycle();
+    await verifyTodayMutationSerialization();
   }
   if (testCase === "all" || testCase === "interactions") {
     await verifyKeyboardAndQuickActions();

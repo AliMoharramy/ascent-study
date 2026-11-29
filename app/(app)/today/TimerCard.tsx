@@ -87,18 +87,27 @@ export function TimerCard({
   const [error, setError] = useState<string | null>(null);
   const [completion, setCompletion] = useState<FocusCompletionReceipt | null>(null);
   const [recommendationNow, setRecommendationNow] = useState(recommendationContext.now);
+  const [idleAsk, setIdleAsk] = useState<number | null>(null);
+  const lastActive = useRef(Date.now());
+  const idleWarning = useRef<{ sessionId: string; revision: number } | null>(null);
   const completedSessionIds = useRef(new Set<string>());
   const currentSessionRef = useRef(initial);
   const observedGameDay = useRef(recommendationContext.gameDay);
   const observedRecordedMinutes = useRef(initialRecordedMinutesToday);
   const sessionActionRevision = useRef(0);
   const syncInFlight = useRef(false);
+  const actionInFlight = useRef(false);
   const anchor = useRef<{ client: number; elapsed: number } | null>(
     initial ? { client: Date.now(), elapsed: initial.elapsedMs } : null,
   );
 
   const apply = useCallback((v: FocusView | null) => {
     if (sessionKey(currentSessionRef.current) !== sessionKey(v)) sessionActionRevision.current += 1;
+    if (currentSessionRef.current?.id !== v?.id) {
+      idleWarning.current = null;
+      setIdleAsk(null);
+      lastActive.current = Date.now();
+    }
     currentSessionRef.current = v;
     setSession(v);
     setRecommendationSession((previous) => {
@@ -262,10 +271,10 @@ export function TimerCard({
   );
 
   const showBlockSuccess = useCallback(
-    (result: FocusBlockResult) => {
+    async (result: FocusBlockResult) => {
       const sessionId = result.completion?.sessionId ?? result.session?.id;
-      if (sessionId) void reconcileCompletion(sessionId).then(() => syncFocus());
-      else void syncFocus();
+      if (sessionId) await reconcileCompletion(sessionId);
+      await syncFocus();
     },
     [reconcileCompletion, syncFocus],
   );
@@ -290,6 +299,8 @@ export function TimerCard({
     action: "start" | "pause" | "resume" | "stop" | "discard",
     extra: { surge?: boolean } = {},
   ) {
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
     const previousSessionId = currentSessionRef.current?.id;
     const actionRevision = ++sessionActionRevision.current;
     setBusy(true);
@@ -321,16 +332,17 @@ export function TimerCard({
       if (sessionActionRevision.current !== actionRevision) return;
       sessionActionRevision.current += 1;
       if (r.completion) {
-        void reconcileCompletion(r.completion.sessionId).then(() => syncFocus());
+        await reconcileCompletion(r.completion.sessionId);
+        void syncFocus();
         return;
       }
       if (r.blockCompleted && r.session) {
-        showBlockSuccess({ ...r, blockCompleted: true, taskAutoCompleted: !!r.taskAutoCompleted });
+        await showBlockSuccess({ ...r, blockCompleted: true, taskAutoCompleted: !!r.taskAutoCompleted });
         return;
       }
       if (action === "stop" || action === "discard") {
-        if (previousSessionId) void reconcileCompletion(previousSessionId).then(() => syncFocus());
-        else void syncFocus();
+        if (previousSessionId) await reconcileCompletion(previousSessionId);
+        void syncFocus();
       } else apply(r.session);
     } catch (e) {
       if (sessionActionRevision.current !== actionRevision) return;
@@ -344,9 +356,10 @@ export function TimerCard({
         void syncFocus();
         return;
       }
-      void syncFocus();
+      await syncFocus();
       setError((e as Error).message);
     } finally {
+      actionInFlight.current = false;
       setBusy(false);
     }
   }
@@ -384,34 +397,45 @@ export function TimerCard({
   );
 
   // idle detection (F-LOG-07): no interaction for 5 min → "Still there?"; no answer in 60 s → paused (idle)
-  const [idleAsk, setIdleAsk] = useState<number | null>(null);
-  const lastActive = useRef(Date.now());
   useEffect(() => {
     if (session?.status !== "running") {
+      idleWarning.current = null;
       setIdleAsk(null);
       lastActive.current = Date.now();
       return;
     }
+    const expectedSessionId = session.id;
     const mark = () => {
-      lastActive.current = Date.now();
+      if (currentSessionRef.current?.id === expectedSessionId) lastActive.current = Date.now();
     };
     const evs = ["mousemove", "keydown", "pointerdown", "scroll", "touchstart"];
     evs.forEach((e) => window.addEventListener(e, mark, { passive: true }));
     const t = setInterval(async () => {
+      const currentSession = currentSessionRef.current;
+      if (!currentSession || currentSession.id !== expectedSessionId || currentSession.status !== "running") return;
       const idleFor = Date.now() - lastActive.current;
-      if (idleAsk === null && idleFor > 5 * 60_000) setIdleAsk(Date.now());
+      if (idleAsk === null && idleFor > 5 * 60_000) {
+        idleWarning.current = { sessionId: expectedSessionId, revision: sessionActionRevision.current };
+        setIdleAsk(Date.now());
+      }
       if (idleAsk !== null && Date.now() - idleAsk > 60_000) {
         setIdleAsk(null);
-        const expectedSessionId = currentSessionRef.current?.id;
-        const revision = sessionActionRevision.current;
-        if (!expectedSessionId) return;
+        const warning = idleWarning.current;
+        idleWarning.current = null;
+        if (
+          !warning ||
+          warning.sessionId !== expectedSessionId ||
+          currentSessionRef.current?.id !== warning.sessionId ||
+          sessionActionRevision.current !== warning.revision
+        )
+          return;
         const r = await apiFetch<{ session: FocusView | null }>("/api/focus", {
-          body: { action: "idle", expectedSessionId },
+          body: { action: "idle", expectedSessionId: warning.sessionId },
         }).catch(() => null);
         if (
           r &&
-          revision === sessionActionRevision.current &&
-          currentSessionRef.current?.id === expectedSessionId &&
+          warning.revision === sessionActionRevision.current &&
+          currentSessionRef.current?.id === warning.sessionId &&
           snapshotIsCurrentEnough(currentSessionRef.current, r.session)
         )
           apply(r.session);
@@ -421,7 +445,7 @@ export function TimerCard({
       evs.forEach((e) => window.removeEventListener(e, mark));
       clearInterval(t);
     };
-  }, [session?.status, idleAsk, apply]);
+  }, [session?.id, session?.status, idleAsk, apply]);
 
   // keyboard: Space = start/pause/resume (when not typing)
   useEffect(() => {
@@ -436,6 +460,7 @@ export function TimerCard({
       )
         return;
       e.preventDefault();
+      if (actionInFlight.current) return;
       if (!session) void act("start");
       else if (session.status === "running") void act("pause");
       else void act("resume");
@@ -616,7 +641,7 @@ export function TimerCard({
             </>
           )}
         </div>
-        {idleAsk !== null && session?.status === "running" && (
+        {idleAsk !== null && idleWarning.current?.sessionId === session?.id && session?.status === "running" && (
           <div
             role="alertdialog"
             aria-label="Still there?"

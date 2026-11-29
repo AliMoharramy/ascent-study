@@ -69,10 +69,16 @@ export function FocusMode({
   const actionInFlight = useRef(false);
   const [idleAsk, setIdleAsk] = useState<number | null>(null);
   const lastActive = useRef(Date.now());
+  const idleWarning = useRef<{ sessionId: string; revision: number } | null>(null);
   const anchor = useRef(initial ? { c: Date.now(), e: initial.elapsedMs } : null);
   const [quote] = useState(() => QUOTES[Math.floor(Math.random() * QUOTES.length)]!);
   const apply = useCallback((v: FocusView | null) => {
     if (sessionKey(currentSessionRef.current) !== sessionKey(v)) focusActionRevision.current += 1;
+    if (currentSessionRef.current?.id !== v?.id) {
+      idleWarning.current = null;
+      setIdleAsk(null);
+      lastActive.current = Date.now();
+    }
     currentSessionRef.current = v;
     setS(v);
     if (v) setCompletion(null);
@@ -326,30 +332,43 @@ export function FocusMode({
   });
   useEffect(() => {
     if (s?.status !== "running") {
+      idleWarning.current = null;
       setIdleAsk(null);
       lastActive.current = Date.now();
       return;
     }
+    const expectedSessionId = s.id;
     const mark = () => {
-      lastActive.current = Date.now();
+      if (currentSessionRef.current?.id === expectedSessionId) lastActive.current = Date.now();
     };
     const events = ["mousemove", "keydown", "pointerdown", "scroll", "touchstart"];
     events.forEach((event) => window.addEventListener(event, mark, { passive: true }));
     const timer = setInterval(async () => {
+      const currentSession = currentSessionRef.current;
+      if (!currentSession || currentSession.id !== expectedSessionId || currentSession.status !== "running") return;
       const idleFor = Date.now() - lastActive.current;
-      if (idleAsk === null && idleFor > 5 * 60_000) setIdleAsk(Date.now());
+      if (idleAsk === null && idleFor > 5 * 60_000) {
+        idleWarning.current = { sessionId: expectedSessionId, revision: focusActionRevision.current };
+        setIdleAsk(Date.now());
+      }
       if (idleAsk !== null && Date.now() - idleAsk > 60_000) {
         setIdleAsk(null);
-        const expectedSessionId = currentSessionRef.current?.id;
-        const revision = focusActionRevision.current;
-        if (!expectedSessionId) return;
+        const warning = idleWarning.current;
+        idleWarning.current = null;
+        if (
+          !warning ||
+          warning.sessionId !== expectedSessionId ||
+          currentSessionRef.current?.id !== warning.sessionId ||
+          focusActionRevision.current !== warning.revision
+        )
+          return;
         const response = await apiFetch<{ session: FocusView | null }>("/api/focus", {
-          body: { action: "idle", expectedSessionId },
+          body: { action: "idle", expectedSessionId: warning.sessionId },
         }).catch(() => null);
         if (
           response &&
-          revision === focusActionRevision.current &&
-          currentSessionRef.current?.id === expectedSessionId &&
+          warning.revision === focusActionRevision.current &&
+          currentSessionRef.current?.id === warning.sessionId &&
           snapshotIsCurrentEnough(currentSessionRef.current, response.session)
         )
           apply(response.session);
@@ -359,7 +378,7 @@ export function FocusMode({
       events.forEach((event) => window.removeEventListener(event, mark));
       clearInterval(timer);
     };
-  }, [s?.status, idleAsk, apply]);
+  }, [s?.id, s?.status, idleAsk, apply]);
   const elapsed =
     s && anchor.current ? anchor.current.e + (s.status === "running" ? now - anchor.current.c : 0) : 0;
   const syncEndedBlock = useCallback(() => {
@@ -421,7 +440,7 @@ export function FocusMode({
             {mins} / {target} min Standard goal {s?.surge && "· Surge ×1.2"}
           </p>
         </div>
-        {idleAsk !== null && s?.status === "running" && (
+        {idleAsk !== null && idleWarning.current?.sessionId === s?.id && s?.status === "running" && (
           <div
             role="alertdialog"
             aria-label="Still there?"
