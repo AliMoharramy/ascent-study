@@ -225,7 +225,12 @@ async function verifyFocusSync() {
   const idle = await focusState(second);
   assert.equal(idle.session, null, "use an idle disposable QA account for this regression");
   const readOverview = async () => Number((await first.$eval(".today-overview", (element) => element.innerText)).match(/RECORDED FOCUS\s*\/\s*GOAL\s*(\d+)/i)?.[1]);
-  const readCoreProgress = async () => Number((await first.$eval(".today-core", (element) => element.innerText)).match(/Core progress\s*(\d+(?:\.\d+)?)\s*\//i)?.[1]);
+  const readCoreProgress = async () => {
+    const text = await first.$eval(".today-core", (element) => element.innerText);
+    const match = text.match(/Core progress\s*(\d+(?:\.\d+)?)\s*\//i);
+    assert.ok(match, `Core progress is present in the Today projection: ${text}`);
+    return Number(match[1]);
+  };
   const readDatabaseProjection = async () => {
     const recorded = await pool.query(
       "SELECT COALESCE(sum(minutes), 0)::int AS minutes FROM focus_sessions WHERE user_id = $1 AND game_day = $2 AND status = 'ended'",
