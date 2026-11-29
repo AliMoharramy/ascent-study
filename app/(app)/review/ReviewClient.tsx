@@ -18,6 +18,7 @@ type Q = { id: string; kind: string; title: string; tierDone: "seed" | "standard
  */
 export function NightlyReview({ quests, saved, checklist, goal }: { quests: Q[]; saved: { spark: string; envDone: string[] } | null; checklist: string[]; goal: { minutes: number; focus: number; upgrade: { suggest: boolean; minutes: number; hitRate: number } } }) {
   const { toast } = useFeedback();
+  const router = useRouter();
   const [spark, setSpark] = useState(saved?.spark ?? "");
   const [env, setEnv] = useState<string[]>(saved?.envDone ?? []);
   const [list, setList] = useState(checklist);
@@ -38,6 +39,7 @@ export function NightlyReview({ quests, saved, checklist, goal }: { quests: Q[];
     try {
       await apiFetch("/api/reviews", { body: { action: "nightly", spark, envDone: env, checklist: list, seconds: sec } });
       toast(`Nightly review saved in ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} — sleep well`);
+      router.refresh();
     } catch (err) {
       toast((err as Error).message, "warn");
     }

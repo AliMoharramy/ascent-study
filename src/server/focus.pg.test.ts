@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestDb, type TestDb } from "@/db/testing";
 import { focusSessions, habits, habitLogs, personalTasks, quests } from "@/db/schema";
 import { createUser } from "./auth";
-import { completeFocusBlock, discardFocus, FocusConflict, focusMinutesByGameDay, idlePause, manualFocus, minutesForDay, openSession, pauseFocus, resumeFocus, startFocus, stopFocus } from "./focus";
+import { completeFocusBlock, completedFocusReceipt, discardFocus, FocusConflict, focusMinutesByGameDay, idlePause, manualFocus, minutesForDay, openSession, pauseFocus, resumeFocus, startFocus, stopFocus } from "./focus";
 import { listEvents } from "@/events/store";
 
 let fixture: TestDb;
@@ -59,6 +59,78 @@ describe("PostgreSQL focus transactions", () => {
     });
   });
 
+  it.each(["pause", "resume", "stop", "discard", "idle"] as const)(
+    "does not let a stale %s request mutate a replacement session",
+    async (operation) => {
+      const stale = await startFocus(fixture.db, userId, {
+        kind: "video",
+        clientRequestId: `stale-${operation}`,
+      }, { now });
+      await discardFocus(fixture.db, userId, new Date(now.getTime() + 1_000), stale.id);
+
+      const replacement = await startFocus(fixture.db, userId, {
+        kind: "tests",
+        taskTitle: "Replacement session",
+        clientRequestId: `replacement-${operation}`,
+      }, { now: new Date(now.getTime() + 2_000) });
+      let expectedStatus: "running" | "paused" = "running";
+      if (operation === "resume") {
+        await pauseFocus(fixture.db, userId, new Date(now.getTime() + 3_000), replacement.id);
+        expectedStatus = "paused";
+      }
+
+      const staleAction = () => {
+        const actionAt = new Date(now.getTime() + 4_000);
+        switch (operation) {
+          case "pause": return pauseFocus(fixture.db, userId, actionAt, stale.id);
+          case "resume": return resumeFocus(fixture.db, userId, actionAt, stale.id);
+          case "stop": return stopFocus(fixture.db, userId, actionAt, stale.id);
+          case "discard": return discardFocus(fixture.db, userId, actionAt, stale.id);
+          case "idle": return idlePause(fixture.db, userId, actionAt, stale.id);
+        }
+      };
+
+      await expect(staleAction()).rejects.toBeInstanceOf(FocusConflict);
+      expect(await openSession(fixture.db, userId)).toMatchObject({
+        id: replacement.id,
+        status: expectedStatus,
+        taskTitle: "Replacement session",
+      });
+      await discardFocus(fixture.db, userId, new Date(now.getTime() + 5_000), replacement.id);
+    },
+  );
+
+  it("returns completion receipts only for the exact owner's completed nonmanual session", async () => {
+    const completed = await startFocus(fixture.db, userId, {
+      kind: "tests",
+      clientRequestId: "receipt-complete",
+    }, { now });
+    await stopFocus(fixture.db, userId, new Date(now.getTime() + 7 * 60_000), completed.id);
+    const receipt = await completedFocusReceipt(fixture.db, userId, completed.id);
+    expect(receipt).toMatchObject({ sessionId: completed.id, kind: "tests", minutes: 7 });
+    expect(await completedFocusReceipt(fixture.db, userId, completed.id)).toEqual(receipt);
+
+    // The schema intentionally permits one user; a distinct owner key models a cross-owner lookup.
+    const otherUserId = "another-focus-owner";
+    expect(await completedFocusReceipt(fixture.db, otherUserId, completed.id)).toBeNull();
+
+    const running = await startFocus(fixture.db, userId, { clientRequestId: "receipt-running" }, { now });
+    expect(await completedFocusReceipt(fixture.db, userId, running.id)).toBeNull();
+    await pauseFocus(fixture.db, userId, new Date(now.getTime() + 1_000), running.id);
+    expect(await completedFocusReceipt(fixture.db, userId, running.id)).toBeNull();
+    await discardFocus(fixture.db, userId, new Date(now.getTime() + 2_000), running.id);
+    expect(await completedFocusReceipt(fixture.db, userId, running.id)).toBeNull();
+
+    const manual = await manualFocus(fixture.db, userId, {
+      day: "2026-11-13",
+      start: "12:00",
+      minutes: 7,
+      kind: "tests",
+      clientRequestId: "receipt-manual",
+    }, { tz: "UTC", rolloverHour: 0, now });
+    expect(await completedFocusReceipt(fixture.db, userId, manual.id)).toBeNull();
+  });
+
   it("stops at 25 active minutes and completes the selected personal task once", async () => {
     const taskId = "mine-focus-block";
     await fixture.db.insert(personalTasks).values({
@@ -93,6 +165,12 @@ describe("PostgreSQL focus transactions", () => {
       },
     });
     expect(await fixture.db.select().from(personalTasks)).toMatchObject([{ id: taskId, status: "done" }]);
+    expect(await completedFocusReceipt(fixture.db, userId, started.id)).toMatchObject({
+      sessionId: started.id,
+      kind: "video",
+      minutes: 25,
+      taskAutoCompleted: true,
+    });
 
     const retry = await completeFocusBlock(fixture.db, userId, started.id, new Date(now.getTime() + 26 * 60_000));
     expect(retry).toMatchObject({ blockCompleted: true, taskAutoCompleted: true, session: { id: started.id } });
