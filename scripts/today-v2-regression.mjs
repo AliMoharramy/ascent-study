@@ -69,6 +69,8 @@ try {
   const login = await qaRun.login();
   cookies = login.cookies;
   csrf = login.csrf;
+  const preparedToday = await qaRun.fetch("/api/quests", { headers: { cookie: cookieHeader() } });
+  if (!preparedToday.ok) throw new Error(`Could not prepare the QA account's Today projection (HTTP ${preparedToday.status}).`);
   browser = await puppeteer.launch({
     executablePath: browserPath,
     headless: "new",
