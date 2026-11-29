@@ -318,7 +318,8 @@ async function verifyFocusSync() {
     assert.equal(await readCoreProgress(), expected.core, "Core Mission equals the server's refreshed quest progress");
     assert.deepEqual(await readWeek(), expectedWeek, "weekly totals and active days equal completed sessions only");
     assert.ok(expected.recorded > beforeRecorded, "completed external focus advances persisted recorded progress");
-    assert.ok(expected.core > beforeCore, "completed external focus advances the server-owned Core projection");
+    assert.ok(expected.core > beforeCore,
+      `completed external focus advances the server-owned Core projection (${beforeCore} → ${expected.core}; recorded ${beforeRecorded} → ${expected.recorded}; day ${today})`);
 
     if (nextSession) {
       const visibleFocus = await first.$eval(".today-focus", (element) => element.innerText);
