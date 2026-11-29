@@ -64,7 +64,7 @@ jobs:
       - name: PostgreSQL smoke test without cold-start migrations
         run: |
           docker network create ascent-ci
-          docker run -d --name ascent-pg --network ascent-ci \
+          docker run -d --name ascent-pg --network ascent-ci -p 55432:5432 \
             -e POSTGRES_USER=ascent -e POSTGRES_PASSWORD=ci-only -e POSTGRES_DB=ascent \
             --health-cmd='pg_isready -U ascent -d ascent' --health-interval=2s --health-retries=30 postgres:17-alpine
           for i in $(seq 1 30); do
@@ -88,8 +88,45 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Page-level smoke test (first-run, login, every page, key APIs)
-        run: node scripts/smoke.mjs http://localhost:3000
+      - run: npm ci --no-audit --no-fund
+      - name: Provision an isolated QA account and run the page-level smoke test
+        env:
+          QA_USERNAME: qa-ci-smoke
+        run: |
+          set -euo pipefail
+          QA_EXPECTED_ENVIRONMENT_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_ATTESTATION_KEY="$(openssl rand -hex 32)"
+          QA_PASSWORD="$(openssl rand -base64 24 | tr -d '\n')"
+          QA_RUN_ID="$(cat /proc/sys/kernel/random/uuid)"
+          echo "::add-mask::$QA_ATTESTATION_KEY"
+          echo "::add-mask::$QA_PASSWORD"
+
+          docker stop ascent
+          docker run --rm --network ascent-ci \
+            -e DATABASE_URL=postgresql://ascent:ci-only@ascent-pg/ascent \
+            -e ASCENT_PASSWORD="$QA_PASSWORD" \
+            the-ascent:tools npm run user:create -- "$QA_USERNAME" "CI QA"
+          docker run --rm --network ascent-ci \
+            -e QA_BOOTSTRAP_DATABASE_URL=postgresql://ascent:ci-only@ascent-pg/ascent \
+            -e QA_USERNAME="$QA_USERNAME" \
+            -e QA_EXPECTED_ENVIRONMENT_ID="$QA_EXPECTED_ENVIRONMENT_ID" \
+            -e QA_APP_DB_ROLE=ascent -e QA_FIXTURE_DB_ROLE=ascent \
+            the-ascent:tools npm run qa:isolation:bootstrap
+
+          docker run -d --name ascent-qa --network ascent-ci -p 3001:3000 \
+            -e DATABASE_URL=postgresql://ascent:ci-only@ascent-pg/ascent \
+            -e QA_ISOLATION_ENABLED=true \
+            -e QA_EXPECTED_ENVIRONMENT_ID="$QA_EXPECTED_ENVIRONMENT_ID" \
+            -e QA_ATTESTATION_KEY="$QA_ATTESTATION_KEY" \
+            -e QA_USERNAME="$QA_USERNAME" -e DISABLE_JOBS=true \
+            the-ascent:tools node_modules/.bin/next dev -p 3000 -H 0.0.0.0
+          for i in $(seq 1 30); do curl -fsS localhost:3001/healthz && break; sleep 2; done
+          curl -fsS localhost:3001/healthz
+
+          export QA_APP_BASE_URL=http://127.0.0.1:3001
+          export QA_DATABASE_URL=postgresql://ascent:ci-only@127.0.0.1:55432/ascent
+          export QA_PASSWORD QA_RUN_ID QA_EXPECTED_ENVIRONMENT_ID QA_ATTESTATION_KEY QA_USERNAME
+          node scripts/smoke.mjs
       - name: Stop isolated smoke containers
         if: always()
-        run: docker rm -f ascent ascent-pg || true
+        run: docker rm -f ascent ascent-qa ascent-pg || true
