@@ -283,9 +283,35 @@ try {
     window.__studyLogRecoveryPersistTest();
   });
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => window.__studyLogRecoveryTest?.reconciliationDelayStarted, {
-    timeout: 30_000,
-  });
+  try {
+    await page.waitForFunction(() => window.__studyLogRecoveryTest?.reconciliationDelayStarted, {
+      timeout: 30_000,
+    });
+  } catch (cause) {
+    const diagnostics = await page.evaluate(() => {
+      const state = window.__studyLogRecoveryTest;
+      let recoveryMarkers = null;
+      try {
+        recoveryMarkers = JSON.parse(sessionStorage.getItem("study-log.recovery.v1") ?? "[]");
+      } catch {
+        recoveryMarkers = null;
+      }
+      return {
+        path: location.pathname,
+        instrumentationLoaded: !!state,
+        persistedWindowName: window.name.startsWith("study-log-recovery-browser-v1:"),
+        delayRequested: state?.delayNextReconciliation ?? null,
+        delayStarted: state?.reconciliationDelayStarted ?? null,
+        delayCompleted: state?.reconciliationDelayCompleted ?? null,
+        submissionCount: state?.submissionRequestIds?.length ?? 0,
+        recoveryMarkerCount: Array.isArray(recoveryMarkers) ? recoveryMarkers.length : null,
+        recoveryPending: [...document.querySelectorAll('[role="status"]')].some((node) =>
+          node.textContent?.includes("Checking for an unconfirmed study-log request before enabling submission."),
+        ),
+      };
+    });
+    throw new Error("Study Log reload did not start delayed reconciliation: " + JSON.stringify(diagnostics), { cause });
+  }
   await page.locator('input[placeholder="e.g. Breadth-first search"]').fill(topic);
   await page.locator("textarea").fill(sourceText);
   await page.locator('input[type="date"]').fill(studiedOn);
