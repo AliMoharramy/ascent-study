@@ -1171,6 +1171,14 @@ async function verifyDelayedAutomaticCompletion() {
 async function verifyLongBilingualTextStress() {
   await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
   if (!originalTheme) originalTheme = await first.evaluate(async () => (await fetch("/api/prefs")).json());
+  const reloadWithRunningFocus = async () => {
+    // The running session keeps polling, so networkidle0 cannot settle while this case is active.
+    await first.reload({ waitUntil: "domcontentloaded" });
+    await first.waitForFunction(() =>
+      [...(document.querySelector(".today-focus")?.querySelectorAll("button") ?? [])]
+        .some((button) => button.textContent.includes("Pause")),
+    { timeout: 10_000 });
+  };
   const longTitle = "مرور آزمون‌های مهم و برنامه‌ریزی جلسه مطالعه برای فردا · English assessment preparation, review strategy, and a carefully planned focus session across several demanding topics.";
   assert.ok(longTitle.length <= 200, "bilingual text stays within the persisted task-title limit");
   const started = await request(second, "/api/focus", {
@@ -1194,7 +1202,7 @@ async function verifyLongBilingualTextStress() {
       assert.equal(themeResult, true, `${theme} theme is applied for the text stress case`);
       for (const width of [360, 390]) {
         await first.setViewport({ width, height: 844, deviceScaleFactor: 1 });
-        await first.reload({ waitUntil: "networkidle0" });
+        await reloadWithRunningFocus();
         const layout = await first.evaluate(() => {
           const focus = document.querySelector(".today-focus");
           const title = focus?.querySelector('section[aria-label="Focus session"] p[dir="auto"]');
