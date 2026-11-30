@@ -175,12 +175,38 @@ try {
     "BROWSER_PRIVATE_SOURCE_MARKER: a stable request identity survives reload without storing these notes.";
   const studiedOn = await page.evaluate(() => document.querySelector('input[type="date"]')?.value ?? "");
   await page.locator('input[placeholder="e.g. Breadth-first search"]').fill(topic);
+  console.log("PASS Study Log recovery topic field filled.");
   await page.locator("textarea").fill(sourceText);
+  console.log("PASS Study Log recovery notes field filled.");
   await page.locator('input[type="checkbox"]').click();
-  await page.waitForFunction(() => {
-    const save = document.querySelector("form button");
-    return save instanceof HTMLButtonElement && !save.disabled;
-  });
+  console.log("PASS Study Log recovery consent selected.");
+  try {
+    await page.waitForFunction(() => {
+      const save = document.querySelector("form button");
+      return save instanceof HTMLButtonElement && !save.disabled;
+    });
+  } catch (cause) {
+    const diagnostics = await page.evaluate(() => {
+      const state = window.__studyLogRecoveryTest;
+      const topicInput = document.querySelector('input[placeholder="e.g. Breadth-first search"]');
+      const notesInput = document.querySelector("textarea");
+      const consent = document.querySelector('input[type="checkbox"]');
+      const save = document.querySelector("form button");
+      const recoveryPending = [...document.querySelectorAll('[role="status"]')].some((node) =>
+        node.textContent?.includes("Checking for an unconfirmed study-log request before enabling submission."),
+      );
+      return {
+        path: location.pathname,
+        topicLength: topicInput?.value?.length ?? -1,
+        notesLength: notesInput?.value?.length ?? -1,
+        consentSelected: consent?.checked ?? false,
+        saveDisabled: save instanceof HTMLButtonElement ? save.disabled : null,
+        recoveryPending,
+        submissionCount: state?.submissionRequestIds?.length ?? 0,
+      };
+    });
+    throw new Error(`Study Log Save control did not become enabled: ${JSON.stringify(diagnostics)}`, { cause });
+  }
   console.log("PASS Study Log recovery submit control is enabled.");
   await page.locator("form button").click();
   try {
