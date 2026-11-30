@@ -42,11 +42,12 @@ export function middleware(req: NextRequest) {
   const nonce = btoa(crypto.randomUUID());
   const policy = csp(nonce);
   const h = new Headers(req.headers);
+  const incomingUrl = new URL(req.url);
   h.set("x-nonce", nonce);
   h.set("Content-Security-Policy", policy);
   h.set("x-pathname", pathname);
   h.set("x-search", req.nextUrl.search);
-  h.set("x-ascent-request-target", `${pathname}${req.nextUrl.search}`);
+  h.set("x-ascent-request-target", `${incomingUrl.pathname}${incomingUrl.search}`);
   h.set("x-ascent-request-method", req.method);
 
   if (!PUBLIC.some((p) => pathname === p || pathname.startsWith(`${p}/`)) && !req.cookies.get("ascent_session")) {
