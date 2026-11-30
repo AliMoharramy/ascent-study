@@ -268,6 +268,20 @@ async function verifyFocusSync() {
     assert.ok(focusGetRequests > count, "visibility synchronization polls the server-owned session");
     await new Promise((resolve) => setTimeout(resolve, 300));
   };
+  const waitForProjectionValue = async (label, selector, pattern, expected) => {
+    try {
+      await first.waitForFunction(({ target, expression, value }) => {
+        const match = (document.querySelector(target)?.innerText ?? "").match(new RegExp(expression, "i"));
+        return match !== null && Number(match[1]) === value;
+      }, { timeout: 12_000 }, { target: selector, expression: pattern, value: expected });
+    } catch {
+      const observed = await first.evaluate(({ target, expression }) => {
+        const match = (document.querySelector(target)?.innerText ?? "").match(new RegExp(expression, "i"));
+        return match ? Number(match[1]) : null;
+      }, { target: selector, expression: pattern }).catch(() => null);
+      throw new Error(`${label} projection did not refresh: expected ${expected}, observed ${observed}, page ${first.url()}.`);
+    }
+  };
 
   async function finishExternalBlock(label) {
     const started = await request(second, "/api/focus", { action: "start", kind: "video", clientRequestId: `today-v2-r2-${label}-${crypto.randomUUID()}` });
@@ -311,14 +325,8 @@ async function verifyFocusSync() {
     await first.bringToFront();
     await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await waitForRscCount(beforeRsc);
-    await first.waitForFunction((value) => {
-      const text = document.querySelector(".today-overview")?.innerText ?? "";
-      return Number(text.match(/RECORDED FOCUS\s*\/\s*GOAL\s*(\d+)/i)?.[1]) === value;
-    }, { timeout: 12_000 }, expected.recorded);
-    await first.waitForFunction((value) => {
-      const text = document.querySelector(".today-core")?.innerText ?? "";
-      return Number(text.match(/Core progress\s*(\d+(?:\.\d+)?)\s*\//i)?.[1]) === value;
-    }, { timeout: 12_000 }, expected.core);
+    await waitForProjectionValue("Daily Overview", ".today-overview", "RECORDED FOCUS\\s*\\/\\s*GOAL\\s*(\\d+)", expected.recorded);
+    await waitForProjectionValue("Core Mission", ".today-core", "Core progress\\s*(\\d+(?:\\.\\d+)?)\\s*\\/", expected.core);
     assert.equal(await readOverview(), expected.recorded, "Daily Overview equals persisted completed-session minutes");
     assert.equal(await readCoreProgress(), expected.core, "Core Mission equals the server's refreshed quest progress");
     assert.deepEqual(await readWeek(), expectedWeek, "weekly totals and active days equal completed sessions only");
