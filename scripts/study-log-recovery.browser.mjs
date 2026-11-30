@@ -176,14 +176,29 @@ try {
   const studiedOn = await page.evaluate(() => document.querySelector('input[type="date"]')?.value ?? "");
   await page.locator('input[placeholder="e.g. Breadth-first search"]').fill(topic);
   console.log("PASS Study Log recovery topic field filled.");
-  await page.locator("form textarea").fill(sourceText);
-  await page.waitForFunction((expected) => {
-    const notes = document.querySelector("form textarea");
-    const renderedCount = notes?.nextElementSibling?.textContent?.split("/")[0]?.trim().replaceAll(",", "");
-    return notes instanceof HTMLTextAreaElement &&
-      notes.value === expected &&
-      renderedCount === String(expected.length);
-  }, {}, sourceText);
+  const notesField = page.locator("form textarea");
+  await notesField.click();
+  await page.keyboard.type(sourceText);
+  try {
+    await page.waitForFunction((expected) => {
+      const notes = document.querySelector("form textarea");
+      const renderedCount = notes?.nextElementSibling?.textContent?.split("/")[0]?.trim().replaceAll(",", "");
+      return notes instanceof HTMLTextAreaElement &&
+        notes.value === expected &&
+        renderedCount === String(expected.length);
+    }, {}, sourceText);
+  } catch (cause) {
+    const diagnostics = await page.evaluate(() => {
+      const notes = document.querySelector("form textarea");
+      return {
+        topicLength: document.querySelector('input[placeholder="e.g. Breadth-first search"]')?.value?.length ?? -1,
+        notesLength: notes?.value?.length ?? -1,
+        renderedCount: notes?.nextElementSibling?.textContent?.split("/")[0]?.trim() ?? null,
+        notesDisabled: notes instanceof HTMLTextAreaElement ? notes.disabled : null,
+      };
+    });
+    throw new Error("Study Log notes did not reach rendered state: " + JSON.stringify(diagnostics), { cause });
+  }
   console.log("PASS Study Log recovery notes field filled and rendered.");
   await page.locator('form input[type="checkbox"]').click();
   console.log("PASS Study Log recovery consent selected.");
