@@ -266,7 +266,9 @@ try {
   const beforeReload = await page.evaluate(() => ({
     raw: sessionStorage.getItem("study-log.recovery.v1"),
     testState: window.__studyLogRecoveryTest,
-  }));
+  })).catch((cause) => {
+    throw new Error("Study Log could not read recovery state before reload", { cause });
+  });
   if (!beforeReload.raw || beforeReload.raw.includes(sourceText) || beforeReload.raw.includes("sourceText"))
     throw new Error("Recovery storage contains private study material or no request marker");
   const marker = JSON.parse(beforeReload.raw);
@@ -289,6 +291,8 @@ try {
   await page.evaluate(() => {
     window.__studyLogRecoveryTest.delayNextReconciliation = true;
     window.__studyLogRecoveryPersistTest();
+  }).catch((cause) => {
+    throw new Error("Study Log could not arm delayed reconciliation before reload", { cause });
   });
   const reloadEvents = [];
   const recordMainFrameRequest = (kind, request) => {
@@ -364,7 +368,7 @@ try {
           node.textContent?.includes("Checking for an unconfirmed study-log request before enabling submission."),
         ),
       };
-    });
+    }).catch(() => null);
     throw new Error("Study Log reload did not start delayed reconciliation: " + JSON.stringify(diagnostics), { cause });
   }
   await page.locator('input[placeholder="e.g. Breadth-first search"]').fill(topic);
