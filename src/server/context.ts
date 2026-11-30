@@ -16,9 +16,9 @@ export const requireUser = cache(async function requireUser() {
   const session = await currentSession();
   if (!session) redirect("/login");
   const requestHeaders = await headers();
-  const pathname = requestHeaders.get("x-pathname") ?? "";
-  const search = requestHeaders.get("x-search") ?? "";
-  const request = new Request(`http://qa-request.invalid${pathname}${search}`, { method: "GET", headers: requestHeaders });
+  const requestTarget = requestHeaders.get("x-ascent-request-target") ??
+    `${requestHeaders.get("x-pathname") ?? ""}${requestHeaders.get("x-search") ?? ""}`;
+  const request = new Request(`http://qa-request.invalid${requestTarget}`, { method: "GET", headers: requestHeaders });
   const qaProofError = await enforceQaRequestProof(request, db, { id: session.user.id, username: session.user.username });
   if (qaProofError) notFound();
   await ensureDefaultConfig(db, session.user.id);

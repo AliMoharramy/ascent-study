@@ -46,6 +46,7 @@ export function middleware(req: NextRequest) {
   h.set("Content-Security-Policy", policy);
   h.set("x-pathname", pathname);
   h.set("x-search", req.nextUrl.search);
+  h.set("x-ascent-request-target", `${pathname}${req.nextUrl.search}`);
 
   if (!PUBLIC.some((p) => pathname === p || pathname.startsWith(`${p}/`)) && !req.cookies.get("ascent_session")) {
     const url = req.nextUrl.clone();
