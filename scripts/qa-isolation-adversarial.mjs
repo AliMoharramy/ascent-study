@@ -167,6 +167,15 @@ try {
     assert.equal(invalidPage.status, 404, "an authenticated server-rendered page without QA proof is rejected before initialization");
     assert.deepEqual(await persistedState(run), beforeRejectedRequests, "rejected API GET and page requests leave persisted initialization and domain state unchanged");
 
+    const mismatchedTarget = "/settings?qa_target_probe=wrong-route";
+    const mismatchedTargetProof = await run.mutationHeaders("GET", mismatchedTarget);
+    const mismatchedTargetResponse = await fetchImpl(`${config.appBaseUrl}/today`, {
+      headers: { cookie, ...mismatchedTargetProof, "x-ascent-request-target": mismatchedTarget },
+      redirect: "manual",
+    });
+    assert.equal(mismatchedTargetResponse.status, 403, "a valid proof for another server-rendered route cannot be relabeled onto Today");
+    assert.deepEqual(await persistedState(run), beforeRejectedRequests, "a mismatched signed route target leaves persistence unchanged");
+
     const validGet = await run.fetch("/api/quests", { headers: { cookie } });
     assert.equal(validGet.status, 200, "the exact proof-bound GET remains usable");
     const afterValidGet = await persistedState(run);

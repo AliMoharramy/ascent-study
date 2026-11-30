@@ -492,6 +492,7 @@ export async function withQaRun(options, callback) {
             "x-ascent-qa-issued-at": String(issuedAt),
             "x-ascent-qa-nonce": nonce,
             "x-ascent-qa-client-proof": proof,
+            "x-ascent-request-target": pathname,
           };
           request.headers = () => ({ ...originalHeaders(), ...proofHeaders });
           const originalContinue = request.continue.bind(request);
