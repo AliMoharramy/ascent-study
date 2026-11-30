@@ -22,7 +22,8 @@ export const requireUser = cache(async function requireUser() {
   const qaProofError = await enforceQaRequestProof(request, db, { id: session.user.id, username: session.user.username });
   if (qaProofError) {
     if (process.env.QA_LOG_GATE_DENIALS === "true") {
-      console.warn(`[qa-isolation] SSR gate denial: ${qaProofError.status} proof=${qaRequestProofFailureCode(request) ?? "other"}`);
+      const target = new URL(request.url);
+      console.warn(`[qa-isolation] SSR gate denial: ${qaProofError.status} proof=${qaRequestProofFailureCode(request) ?? "other"} target=${target.pathname} queryLength=${target.search.length} runHeader=${requestHeaders.has("x-ascent-qa-run-id")} targetHeader=${requestHeaders.has("x-ascent-request-target")}`);
     }
     notFound();
   }
