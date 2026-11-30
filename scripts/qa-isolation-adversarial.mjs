@@ -89,13 +89,27 @@ async function verifyBrowserTransport(run, cookies) {
     await page.setBypassCSP(true);
     await page.setCookie(...cookies);
     const sameOriginHeaders = [];
+    let inlineSvgImageRequestObserved = false;
+    let dataDocumentRequestObserved = false;
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (url.origin === config.appBaseUrl) sameOriginHeaders.push(request.headers());
+      if (url.protocol === "data:" && request.resourceType() === "image") inlineSvgImageRequestObserved = true;
+      if (url.protocol === "data:" && request.resourceType() === "document") dataDocumentRequestObserved = true;
     });
     await page.goto(`${config.appBaseUrl}/today`, { waitUntil: "networkidle0", timeout: 45_000 });
     assert.ok(sameOriginHeaders.length > 0, "the browser made same-origin navigation and page requests");
     assert.ok(sameOriginHeaders.every((headers) => headers["x-ascent-qa-client-proof"]), "navigation and page requests carried a QA proof");
+
+    const inlineSvgRendered = await page.evaluate(async (src) => {
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      document.body.append(image);
+      return image.naturalWidth === 1 && image.naturalHeight === 1;
+    }, "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxIiBoZWlnaHQiPSIxIi8+");
+    assert.equal(inlineSvgRendered, true, "self-contained SVG data images remain available to the page");
+    assert.equal(inlineSvgImageRequestObserved, true, "the browser transport guard sees the inline SVG image request");
 
     await page.evaluate((target) => {
       const frame = document.createElement("iframe");
@@ -112,6 +126,9 @@ async function verifyBrowserTransport(run, cookies) {
       const navigation = document.createElement("iframe");
       navigation.src = `${target}/frame-navigation`;
       document.body.append(navigation);
+      const opaqueNavigation = document.createElement("iframe");
+      opaqueNavigation.src = "data:text/html,<title>blocked</title>";
+      document.body.append(opaqueNavigation);
       void fetch(`${target}/fetch`, { mode: "no-cors" }).catch(() => undefined);
       const xhr = new XMLHttpRequest();
       xhr.open("GET", `${target}/xhr`);
@@ -120,6 +137,7 @@ async function verifyBrowserTransport(run, cookies) {
     }, sinkOrigin);
 
     await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(dataDocumentRequestObserved, true, "the browser emits the opaque document request for blocking");
     await page.setRequestInterception(true);
     const redirect = async (request) => {
       const url = new URL(request.url());
@@ -135,6 +153,8 @@ async function verifyBrowserTransport(run, cookies) {
     await assert.rejects(run.checkBrowserGuards(), (error) =>
       error instanceof AggregateError && error.errors.some((inner) =>
         /blocked because it left the attested origin or followed a redirect/i.test(inner.message),
+      ) && error.errors.some((inner) =>
+        /origin=null; protocol=data:; dataType=text\/html; resource=document/i.test(inner.message),
       ),
     );
     assert.equal(sinkRequests.length, 0, "cross-origin fetch, XHR, beacon, form, navigation, and redirect never reached the sink");

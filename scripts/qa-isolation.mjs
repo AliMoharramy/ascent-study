@@ -473,6 +473,12 @@ export async function withQaRun(options, callback) {
       const guardRequest = async (request) => {
         try {
           const url = new URL(request.url());
+          const inlineSvgImage = url.protocol === "data:" && request.resourceType() === "image" &&
+            /^data:image\/svg\+xml;base64,/i.test(request.url()) && request.redirectChain().length === 0;
+          if (inlineSvgImage) {
+            if (!customInterception) await request.continue();
+            return;
+          }
           const redirectCount = request.redirectChain().length;
           if (url.origin !== new URL(config.appBaseUrl).origin || redirectCount > 0) {
             const reason = url.origin !== new URL(config.appBaseUrl).origin
