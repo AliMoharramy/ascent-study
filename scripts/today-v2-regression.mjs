@@ -744,8 +744,30 @@ async function verifyTodayMutationSerialization() {
     window.confirm = () => true;
   });
   try {
+    const beforeDiscardStart = focusPostRequests;
     await first.click("#focus-start");
-    await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+    try {
+      await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+    } catch {
+      const state = await first.evaluate(async () => {
+        let current = null;
+        let status = null;
+        try {
+          const response = await fetch("/api/focus");
+          status = response.status;
+          current = await response.json();
+        } catch { /* Include the rendered UI even when the API request fails. */ }
+        const start = document.querySelector("#focus-start");
+        return {
+          start: start ? { disabled: start.disabled, text: start.innerText, connected: start.isConnected } : null,
+          focusText: document.querySelector(".today-focus")?.innerText.slice(0, 500) ?? null,
+          alerts: [...document.querySelectorAll('[role="alert"]')].map((item) => item.textContent?.trim()).filter(Boolean),
+          apiStatus: status,
+          session: current?.session ? { id: current.session.id, status: current.session.status } : null,
+        };
+      }).catch(() => null);
+      throw new Error(`Today post-Finish Start did not reach running state: ${JSON.stringify({ postCount: focusPostRequests - beforeDiscardStart, state })}`);
+    }
     const discardedSession = (await focusState(second)).session;
     const discardHeld = await holdFocusAction("discard", discardedSession.id);
     const beforeDiscard = focusPostRequests;
