@@ -180,7 +180,20 @@ async function request(page, path, body) {
       return response.ok ? response.json() : null;
     });
     const sessionId = body.expectedSessionId ?? body.sessionId ?? current?.session?.id;
-    if (sessionId && !(await qaRun.isFocusSessionOwned(sessionId))) throw new Error("Refusing to mutate a focus session without persisted ownership evidence.");
+    if (sessionId && !(await qaRun.isFocusSessionOwned(sessionId))) {
+      const evidence = await qaRun.query(`
+        SELECT f.id IS NOT NULL AS session_exists,
+               e.id IS NOT NULL AS start_event_exists,
+               left(e.client_request_id, length($2)) = $2 AS run_scoped
+        FROM public.focus_sessions f
+        LEFT JOIN public.events e ON e.user_id = f.user_id AND e.type = 'focus.started'
+          AND e.payload_json::jsonb ->> 'sessionId' = f.id
+        WHERE f.user_id = $1 AND f.id = $3
+        LIMIT 1
+      `, [account.id, `${qaRun.config.runId}:`, sessionId]);
+      const state = evidence.rows[0] ?? { session_exists: false, start_event_exists: false, run_scoped: false };
+      throw new Error(`Refusing to mutate a focus session without persisted ownership evidence (action=${body.action}; session=${Boolean(state.session_exists)}; startEvent=${Boolean(state.start_event_exists)}; runScoped=${Boolean(state.run_scoped)}).`);
+    }
     if (["pause", "resume", "stop", "discard", "idle"].includes(body.action) && !sessionId) throw new Error("Refusing a focus mutation without an expected session ID.");
     if (["pause", "resume", "stop", "discard", "idle"].includes(body.action)) requestBody = { ...body, expectedSessionId: sessionId };
     if (body.action === "complete-block" && !(await qaRun.isFocusSessionOwned(body.sessionId))) throw new Error("Refusing to complete a focus session without persisted ownership evidence.");
