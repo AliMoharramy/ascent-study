@@ -266,9 +266,7 @@ try {
   const beforeReload = await page.evaluate(() => ({
     raw: sessionStorage.getItem("study-log.recovery.v1"),
     testState: window.__studyLogRecoveryTest,
-  })).catch((cause) => {
-    throw new Error("Study Log could not read recovery state before reload", { cause });
-  });
+  }));
   if (!beforeReload.raw || beforeReload.raw.includes(sourceText) || beforeReload.raw.includes("sourceText"))
     throw new Error("Recovery storage contains private study material or no request marker");
   const marker = JSON.parse(beforeReload.raw);
@@ -291,91 +289,33 @@ try {
   await page.evaluate(() => {
     window.__studyLogRecoveryTest.delayNextReconciliation = true;
     window.__studyLogRecoveryPersistTest();
-  }).catch((cause) => {
-    throw new Error("Study Log could not arm delayed reconciliation before reload", { cause });
   });
-  const reloadEvents = [];
-  const recordMainFrameRequest = (kind, request) => {
-    try {
-      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
-        const url = new URL(request.url());
-        reloadEvents.push({ kind, method: request.method(), path: url.pathname });
-      }
-    } catch {
-      reloadEvents.push({ kind, requestState: "unavailable" });
-    }
-  };
-  const onRequest = (request) => recordMainFrameRequest("request", request);
-  const onRequestFinished = (request) => {
-    recordMainFrameRequest("finished", request);
-    const last = reloadEvents.at(-1);
-    if (last?.kind === "finished") last.status = request.response()?.status() ?? null;
-  };
-  const onRequestFailed = (request) => {
-    recordMainFrameRequest("failed", request);
-    const last = reloadEvents.at(-1);
-    if (last?.kind === "failed") last.failure = request.failure()?.errorText ?? "unknown";
-  };
-  const onMainFrameNavigated = (frame) => {
-    if (frame === page.mainFrame()) reloadEvents.push({ kind: "navigated", path: new URL(frame.url()).pathname });
-  };
-  const onDomContentLoaded = () => reloadEvents.push({ kind: "domcontentloaded" });
-  page.on("request", onRequest);
-  page.on("requestfinished", onRequestFinished);
-  page.on("requestfailed", onRequestFailed);
-  page.on("framenavigated", onMainFrameNavigated);
-  page.on("domcontentloaded", onDomContentLoaded);
-  try {
-    await page.reload({ waitUntil: "domcontentloaded" });
-  } catch (cause) {
-    const documentState = await page.evaluate(() => ({
-      path: location.pathname,
-      readyState: document.readyState,
-      instrumentationLoaded: !!window.__studyLogRecoveryTest,
-      delayStarted: window.__studyLogRecoveryTest?.reconciliationDelayStarted ?? null,
-    })).catch(() => null);
-    throw new Error("Study Log document reload timed out: " + JSON.stringify({ reloadEvents, documentState }), { cause });
-  } finally {
-    page.off("request", onRequest);
-    page.off("requestfinished", onRequestFinished);
-    page.off("requestfailed", onRequestFailed);
-    page.off("framenavigated", onMainFrameNavigated);
-    page.off("domcontentloaded", onDomContentLoaded);
-  }
-  try {
-    await page.waitForFunction(() => window.__studyLogRecoveryTest?.reconciliationDelayStarted, {
-      timeout: 30_000,
-    });
-  } catch (cause) {
-    const diagnostics = await page.evaluate(() => {
-      const state = window.__studyLogRecoveryTest;
-      let recoveryMarkers = null;
-      try {
-        recoveryMarkers = JSON.parse(sessionStorage.getItem("study-log.recovery.v1") ?? "[]");
-      } catch {
-        recoveryMarkers = null;
-      }
-      return {
-        path: location.pathname,
-        instrumentationLoaded: !!state,
-        persistedWindowName: window.name.startsWith("study-log-recovery-browser-v1:"),
-        delayRequested: state?.delayNextReconciliation ?? null,
-        delayStarted: state?.reconciliationDelayStarted ?? null,
-        delayCompleted: state?.reconciliationDelayCompleted ?? null,
-        submissionCount: state?.submissionRequestIds?.length ?? 0,
-        recoveryMarkerCount: Array.isArray(recoveryMarkers) ? recoveryMarkers.length : null,
-        recoveryPending: [...document.querySelectorAll('[role="status"]')].some((node) =>
-          node.textContent?.includes("Checking for an unconfirmed study-log request before enabling submission."),
-        ),
-      };
-    }).catch(() => null);
-    throw new Error("Study Log reload did not start delayed reconciliation: " + JSON.stringify(diagnostics), { cause });
-  }
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => window.__studyLogRecoveryTest?.reconciliationDelayStarted);
   console.log("PASS Study Log reload began delayed reconciliation.");
-  await page.locator('input[placeholder="e.g. Breadth-first search"]').fill(topic);
-  await page.locator("textarea").fill(sourceText);
-  await page.locator('input[type="date"]').fill(studiedOn);
-  await page.locator('input[type="checkbox"]').click();
+  await page.locator('form input[placeholder="e.g. Breadth-first search"]').fill(topic);
+  const retryNotes = page.locator("form textarea");
+  await retryNotes.click();
+  await page.keyboard.type(sourceText);
+  await page.locator('form input[type="date"]').fill(studiedOn);
+  await page.locator('form input[type="checkbox"]').click();
+  await page.waitForFunction(({ expectedTopic, expectedNotes, expectedDate }) => {
+    const topicInput = document.querySelector('form input[placeholder="e.g. Breadth-first search"]');
+    const notes = document.querySelector("form textarea");
+    const renderedCount = notes?.nextElementSibling?.textContent?.split("/")[0]?.trim().replaceAll(",", "");
+    const studyDate = document.querySelector('form input[type="date"]');
+    const consent = document.querySelector('form input[type="checkbox"]');
+    const save = document.querySelector("form button");
+    return topicInput?.value === expectedTopic &&
+      notes instanceof HTMLTextAreaElement &&
+      notes.value === expectedNotes &&
+      renderedCount === String(expectedNotes.length) &&
+      studyDate?.value === expectedDate &&
+      consent?.checked === true &&
+      save instanceof HTMLButtonElement &&
+      !save.disabled;
+  }, {}, { expectedTopic: topic, expectedNotes: sourceText, expectedDate: studiedOn });
+  console.log("PASS Study Log retry form rendered and Save is enabled.");
   await page.locator("form button").click();
   await page.waitForFunction(
     () => {
