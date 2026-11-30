@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
-import { parseQaArgs, withQaRun } from "./qa-isolation.mjs";
+import { ensureTemporaryOnboarding, parseQaArgs, withQaRun } from "./qa-isolation.mjs";
 
 const invocation = parseQaArgs();
 const options = invocation.values;
@@ -45,6 +45,7 @@ const THEMES = ["night", "cream"];
 const VIEW = { width: 1280, height: 800 };
 
 const login = await qaRun.login();
+await ensureTemporaryOnboarding(qaRun);
 const cookies = login.cookies;
 const csrf = login.csrf ?? "";
 const cookieHeader = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");

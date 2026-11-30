@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
 import { gameDayForAccount, seedTodayVisualFixtures } from "./today-v2-test-fixtures.mjs";
-import { parseQaArgs, withQaRun } from "./qa-isolation.mjs";
+import { ensureTemporaryOnboarding, parseQaArgs, withQaRun } from "./qa-isolation.mjs";
 
 const invocation = parseQaArgs();
 const options = invocation.values;
@@ -27,6 +27,7 @@ const pool = { query: (...args) => qaRun.query(...args), fixtures: qaRun.fixture
 const account = qaRun.account;
 await seedTodayVisualFixtures(pool, account.id, gameDayForAccount(account), { runId: qaRun.config.runId, registerCleanup: qaRun.registerCleanup });
 const login = await qaRun.login();
+await ensureTemporaryOnboarding(qaRun);
 const cookies = login.cookies;
 const csrf = login.csrf ?? "";
 const cookieHeader = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");

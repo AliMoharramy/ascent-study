@@ -2,7 +2,7 @@
 // Requires the explicit QA isolation environment described in docs/qa-browser-isolation.md.
 import { existsSync } from "node:fs";
 import puppeteer from "puppeteer-core";
-import { parseQaArgs, withQaRun } from "./qa-isolation.mjs";
+import { ensureTemporaryOnboarding, parseQaArgs, withQaRun } from "./qa-isolation.mjs";
 
 const invocation = parseQaArgs();
 await withQaRun({ env: invocation.env }, async (qaRun) => {
@@ -21,6 +21,7 @@ if (!executablePath || !existsSync(executablePath))
   throw new Error("Set CHROME_PATH to a local Chrome or Edge executable");
 
 const login = await qaRun.login();
+await ensureTemporaryOnboarding(qaRun);
 const cookies = login.cookies;
 qaRun.registerCleanup("remove run-owned study-log browser fixtures", async (context) => {
   const removed = await context.fixtures.cleanupRunStudyLogs();

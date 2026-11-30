@@ -7,7 +7,7 @@ import path from "node:path";
 import puppeteer from "puppeteer-core";
 import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
-import { parseQaArgs, withQaRun } from "./qa-isolation.mjs";
+import { ensureTemporaryOnboarding, parseQaArgs, withQaRun } from "./qa-isolation.mjs";
 
 const invocation = parseQaArgs();
 const options = invocation.values;
@@ -21,6 +21,7 @@ const DIR = path.join("tests", "visual");
 const MAX_DIFF_RATIO = 0.005; // 0.5 % of pixels — fonts/AA hinting tolerance
 
 const login = await qaRun.login();
+await ensureTemporaryOnboarding(qaRun);
 const cookies = login.cookies;
 const csrf = login.csrf ?? "";
 const cookieHeader = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
