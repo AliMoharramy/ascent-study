@@ -5,7 +5,9 @@ import type { Db } from "@/db/client";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_AGE_MS = 30_000;
-const consumedMutationNonces = new Map<string, number>();
+const processGlobal = globalThis as typeof globalThis & { __ascentQaAppProcessNonce?: string };
+const APP_PROCESS_NONCE = processGlobal.__ascentQaAppProcessNonce ?? (processGlobal.__ascentQaAppProcessNonce = randomUUID());
+const consumedRequestNonces = new Map<string, number>();
 const IDENTITY_SQL = `
 SELECT m.environment_id::text AS "environmentId",
        m.owner_user_id::text AS "ownerUserId",
@@ -43,7 +45,12 @@ export function qaIsolationRequested(): boolean {
 }
 
 export function qaIsolationActive(): boolean {
-  return qaIsolationRequested() && process.env.NODE_ENV === "development" && key() !== null && UUID.test(process.env.QA_EXPECTED_ENVIRONMENT_ID ?? "");
+  return qaIsolationRequested() && process.env.NODE_ENV === "development" && key() !== null &&
+    UUID.test(process.env.QA_EXPECTED_ENVIRONMENT_ID ?? "") && UUID.test(process.env.QA_APP_INSTANCE_ID ?? "");
+}
+
+export function hasQaRequestMarkers(headers: Headers): boolean {
+  return [...headers.keys()].some((name) => name.toLowerCase().startsWith("x-ascent-qa-"));
 }
 
 function signature(message: string, secret: string): string {
@@ -57,33 +64,40 @@ function secureHexEqual(left: string | null, right: string): boolean {
 
 function attestationMessage(payload: Record<string, unknown>): string {
   return [payload.environmentId, payload.ownerUserId, payload.username, payload.systemIdentifier,
-    payload.databaseOid, payload.challenge, payload.runId, String(payload.issuedAt)].join("\n");
+    payload.databaseOid, payload.challenge, payload.runId, payload.instanceId, payload.processNonce, String(payload.issuedAt)].join("\n");
 }
 
-export function verifyQaMutationRequest(req: Request): boolean {
+export function verifyQaRequestProof(req: Request, pathname = new URL(req.url).pathname + new URL(req.url).search): boolean {
   const secret = key();
   const environmentId = process.env.QA_EXPECTED_ENVIRONMENT_ID?.toLowerCase() ?? "";
-  if (!secret || !UUID.test(environmentId)) return false;
+  const instanceId = process.env.QA_APP_INSTANCE_ID?.toLowerCase() ?? "";
+  if (!secret || !UUID.test(environmentId) || !UUID.test(instanceId)) return false;
   const headers = req.headers;
   const runId = headers.get("x-ascent-qa-run-id") ?? "";
   const sentEnvironmentId = headers.get("x-ascent-qa-environment-id") ?? "";
+  const sentInstanceId = headers.get("x-ascent-qa-app-instance-id") ?? "";
+  const sentProcessNonce = headers.get("x-ascent-qa-app-process-nonce") ?? "";
   const issuedAt = headers.get("x-ascent-qa-issued-at") ?? "";
   const nonce = headers.get("x-ascent-qa-nonce") ?? "";
   const proof = headers.get("x-ascent-qa-client-proof");
   const timestamp = Number(issuedAt);
-  const pathname = new URL(req.url).pathname;
-  if (!UUID.test(runId) || sentEnvironmentId !== environmentId || !Number.isSafeInteger(timestamp) ||
+  if (!UUID.test(runId) || sentEnvironmentId !== environmentId || sentInstanceId !== instanceId ||
+      sentProcessNonce !== APP_PROCESS_NONCE || !Number.isSafeInteger(timestamp) ||
       Math.abs(Date.now() - timestamp) > MAX_AGE_MS || !/^[0-9a-f]{48}$/i.test(nonce)) return false;
-  const expected = signature(["mutation", req.method.toUpperCase(), pathname, runId, environmentId, String(timestamp), nonce].join("\n"), secret);
+  const expected = signature(["request", req.method.toUpperCase(), pathname, runId, environmentId, instanceId,
+    sentProcessNonce, String(timestamp), nonce].join("\n"), secret);
   if (!secureHexEqual(proof, expected)) return false;
   const now = Date.now();
-  for (const [used, expiresAt] of consumedMutationNonces) if (expiresAt < now) consumedMutationNonces.delete(used);
-  const replayKey = `${runId}:${nonce}`;
-  if (consumedMutationNonces.has(replayKey)) return false;
-  consumedMutationNonces.set(replayKey, timestamp + MAX_AGE_MS);
-  if (consumedMutationNonces.size > 4096) consumedMutationNonces.delete(consumedMutationNonces.keys().next().value!);
+  for (const [used, expiresAt] of consumedRequestNonces) if (expiresAt < now) consumedRequestNonces.delete(used);
+  const replayKey = `${instanceId}:${runId}:${nonce}`;
+  if (consumedRequestNonces.has(replayKey)) return false;
+  if (consumedRequestNonces.size >= 4096) return false;
+  consumedRequestNonces.set(replayKey, timestamp + MAX_AGE_MS);
   return true;
 }
+
+/** @deprecated Kept as an alias for existing test and route callers during the R1 transition. */
+export const verifyQaMutationRequest = verifyQaRequestProof;
 
 /** API handlers call this only after the request proof has been accepted by `api()`. */
 export function scopeQaClientRequestId(req: Request, requestId: unknown): unknown {
@@ -93,16 +107,19 @@ export function scopeQaClientRequestId(req: Request, requestId: unknown): unknow
   return `${runId}:${suffix}`;
 }
 
-export async function enforceQaMutationProof(
+export async function enforceQaRequestProof(
   req: Request,
   database?: Db | (() => Db),
   account?: { id?: string; username?: string },
 ): Promise<{ status: number; message: string } | null> {
-  if (!qaIsolationRequested() || process.env.NODE_ENV !== "development") return null;
-  if (!qaIsolationActive()) {
-    return { status: 503, message: "QA isolation is enabled but not configured." };
-  }
-  if (!verifyQaMutationRequest(req)) return { status: 403, message: "A valid QA run proof is required." };
+  const requested = qaIsolationRequested();
+  const marked = hasQaRequestMarkers(req.headers);
+  if (!requested && !marked) return null;
+  if (!qaIsolationActive()) return {
+    status: marked ? 403 : 503,
+    message: marked ? "QA-marked requests are not accepted by this application instance." : "QA isolation is enabled but not configured.",
+  };
+  if (!verifyQaRequestProof(req)) return { status: 403, message: "A valid QA run proof for this application instance is required." };
   if (!database) return { status: 503, message: "QA isolation database identity could not be verified." };
   try {
     const db = typeof database === "function" ? database() : database;
@@ -121,19 +138,67 @@ export async function enforceQaMutationProof(
   }
 }
 
+/** Compatibility alias; QA proofs now cover authenticated reads and writes. */
+export const enforceQaMutationProof = enforceQaRequestProof;
+
+export async function assertQaFocusSessionOwned(db: Db, userId: string, req: Request, sessionId: string): Promise<boolean> {
+  if (!qaIsolationActive()) return true;
+  const runId = req.headers.get("x-ascent-qa-run-id")?.toLowerCase() ?? "";
+  if (!UUID.test(runId) || !sessionId) return false;
+  const evidence = await queryOne<{ id: string }>(db, sql`
+    SELECT f.id
+    FROM public.focus_sessions f
+    JOIN public.events e ON e.user_id = f.user_id
+      AND e.type = 'focus.started'
+      AND e.payload_json::jsonb ->> 'sessionId' = f.id
+      AND left(e.client_request_id, length(${`${runId}:`})) = ${`${runId}:`}
+    WHERE f.user_id = ${userId} AND f.id = ${sessionId}
+    LIMIT 1
+  `);
+  return Boolean(evidence);
+}
+
+export async function assertQaEventOwned(db: Db, userId: string, req: Request, eventId: string): Promise<boolean> {
+  if (!qaIsolationActive()) return true;
+  const runId = req.headers.get("x-ascent-qa-run-id")?.toLowerCase() ?? "";
+  if (!UUID.test(runId) || !eventId) return false;
+  const prefix = `${runId}:`;
+  const evidence = await queryOne<{ id: string }>(db, sql`
+    SELECT target.id
+    FROM public.events target
+    WHERE target.user_id = ${userId} AND target.id = ${eventId}
+      AND (
+        left(target.client_request_id, length(${prefix})) = ${prefix}
+        OR (
+          target.type IN ('focus.stopped', 'focus.manual')
+          AND EXISTS (
+            SELECT 1 FROM public.events started
+            WHERE started.user_id = target.user_id AND started.type = 'focus.started'
+              AND left(started.client_request_id, length(${prefix})) = ${prefix}
+              AND started.payload_json::jsonb ->> 'sessionId' = target.payload_json::jsonb ->> 'sessionId'
+          )
+        )
+      )
+    LIMIT 1
+  `);
+  return Boolean(evidence);
+}
+
 export async function qaIsolationAttestation(req: Request, getDatabase: () => Db): Promise<Response> {
   if (!qaIsolationRequested() || process.env.NODE_ENV !== "development") return new Response(null, { status: 404 });
   const secret = key();
   const configuredEnvironmentId = process.env.QA_EXPECTED_ENVIRONMENT_ID?.toLowerCase() ?? "";
-  if (!secret || !UUID.test(configuredEnvironmentId)) return Response.json({ error: "QA isolation unavailable" }, { status: 503 });
+  const instanceId = process.env.QA_APP_INSTANCE_ID?.toLowerCase() ?? "";
+  if (!secret || !UUID.test(configuredEnvironmentId) || !UUID.test(instanceId)) return Response.json({ error: "QA isolation unavailable" }, { status: 503 });
 
   const headers = req.headers;
   const challenge = headers.get("x-ascent-qa-challenge") ?? "";
   const runId = headers.get("x-ascent-qa-run-id") ?? "";
   const environmentId = headers.get("x-ascent-qa-environment-id") ?? "";
+  const requestedInstanceId = headers.get("x-ascent-qa-app-instance-id") ?? "";
   const clientProof = headers.get("x-ascent-qa-client-proof") ?? "";
-  const expectedClientProof = signature(["probe", challenge, runId, environmentId].join("\n"), secret);
-  if (!/^[0-9a-f]{64}$/i.test(challenge) || !UUID.test(runId) || environmentId !== configuredEnvironmentId ||
+  const expectedClientProof = signature(["probe", challenge, runId, environmentId, requestedInstanceId].join("\n"), secret);
+  if (!/^[0-9a-f]{64}$/i.test(challenge) || !UUID.test(runId) || environmentId !== configuredEnvironmentId || requestedInstanceId !== instanceId ||
       !secureHexEqual(clientProof, expectedClientProof)) return new Response(null, { status: 403 });
 
   try {
@@ -151,6 +216,8 @@ export async function qaIsolationAttestation(req: Request, getDatabase: () => Db
       databaseOid: identity.actualDatabaseOid,
       challenge,
       runId,
+      instanceId,
+      processNonce: APP_PROCESS_NONCE,
       issuedAt: Date.now(),
     };
     return Response.json({ ...payload, proof: signature(attestationMessage(payload), secret) }, {

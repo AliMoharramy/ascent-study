@@ -1,9 +1,11 @@
 import { cache } from "react";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { getDb } from "@/db/client";
 import { gameDay } from "@/lib/time";
 import { currentSession } from "./http";
 import { currentConfig, ensureDefaultConfig } from "./config";
+import { enforceQaRequestProof } from "./qaIsolation";
 
 /**
  * For server components: the signed-in user (redirects to /login otherwise) plus shared context.
@@ -13,6 +15,12 @@ export const requireUser = cache(async function requireUser() {
   const db = getDb();
   const session = await currentSession();
   if (!session) redirect("/login");
+  const requestHeaders = await headers();
+  const pathname = requestHeaders.get("x-pathname") ?? "";
+  const search = requestHeaders.get("x-search") ?? "";
+  const request = new Request(`http://qa-request.invalid${pathname}${search}`, { method: "GET", headers: requestHeaders });
+  const qaProofError = await enforceQaRequestProof(request, db, { id: session.user.id, username: session.user.username });
+  if (qaProofError) notFound();
   await ensureDefaultConfig(db, session.user.id);
   const cfg = await currentConfig(db, session.user.id);
   const tz = session.user.timezone;

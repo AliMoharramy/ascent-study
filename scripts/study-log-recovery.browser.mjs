@@ -23,10 +23,13 @@ if (!executablePath || !existsSync(executablePath))
 const login = await qaRun.login();
 const cookies = login.cookies;
 qaRun.registerCleanup("remove run-owned study-log browser fixtures", async (context) => {
-  const ids = [...qaRun.ownedRecordIds];
-  if (!ids.length) return;
-  await context.query("DELETE FROM study_log_reviews WHERE user_id = $1 AND study_log_id = ANY($2::text[])", [qaRun.account.id, ids]);
-  await context.query("DELETE FROM study_logs WHERE user_id = $1 AND id = ANY($2::text[])", [qaRun.account.id, ids]);
+  const removed = await context.fixtures.cleanupRunStudyLogs();
+  if (removed < 1) throw new Error("The browser recovery run had no persisted Study Log fixtures to clean up.");
+  const remaining = await context.query(
+    "SELECT count(*)::int AS n FROM study_logs WHERE user_id = $1 AND left(client_request_id, length($2)) = $2",
+    [qaRun.account.id, `${qaRun.config.runId}:`],
+  );
+  if (Number(remaining.rows[0]?.n) !== 0) throw new Error("Run-owned Study Log rows remained after cleanup.");
 });
 
 const browser = await puppeteer.launch({
@@ -40,17 +43,6 @@ try {
   await page.setCookie(...cookies);
   await page.evaluateOnNewDocument(() => {
     const nativeFetch = window.fetch.bind(window);
-    const signedFetch = async (input, init = {}) => {
-      const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url, window.location.origin);
-      const method = String(init.method ?? (!(typeof input === "string" || input instanceof URL) ? input.method : "GET")).toUpperCase();
-      const headers = new Headers(!(typeof input === "string" || input instanceof URL) ? input.headers : undefined);
-      new Headers(init.headers).forEach((value, name) => headers.set(name, value));
-      if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
-        const proof = await window.__ascentQaMutationProof(method, url.pathname, url.origin);
-        for (const [name, value] of Object.entries(proof)) headers.set(name, value);
-      }
-      return nativeFetch(input, { ...init, headers });
-    };
     const storagePrefix = "study-log-recovery-browser-v1:";
     let state = {
       lostSubmissionResponse: false,
@@ -86,14 +78,13 @@ try {
       const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
       if (url.pathname === "/api/study-logs" && method === "POST") {
         const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
-        const committedResponse = await signedFetch(input, init);
+        const committedResponse = await nativeFetch(input, init);
         const committedBody = await committedResponse
           .clone()
           .json()
           .catch(() => ({}));
         state.submissionRequestIds.push(body.clientRequestId ?? "");
         state.submissionLogIds.push(committedBody?.log?.id ?? "");
-        if (committedBody?.log?.id) await window.__ascentQaTrackRecord(committedBody.log.id);
         if (!state.lostSubmissionResponse) {
           state.requestId = body.clientRequestId ?? "";
           state.originalSubmissionStatus = committedResponse.status;
@@ -152,7 +143,7 @@ try {
           { status: 503, headers: { "content-type": "application/json" } },
         );
       }
-      const response = await signedFetch(input, init);
+      const response = await nativeFetch(input, init);
       if (state.retryPostAttempted && method === "GET" && url.pathname === state.retryLogPath) {
         const detail = await response
           .clone()

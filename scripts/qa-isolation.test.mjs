@@ -7,9 +7,13 @@ import {
   ensureTemporaryOnboarding,
   withQaRun,
 } from "./qa-isolation.mjs";
+import { createQaFixtureOperations } from "./qa-fixtures.mjs";
+import { seedTodayVisualFixtures } from "./today-v2-test-fixtures.mjs";
 
 const ENVIRONMENT_ID = "7a4d1977-5aef-4f6a-90bb-8ad06b59d1a2";
 const RUN_ID = "25de9d5e-704c-46aa-b4fc-60f5351016e2";
+const APP_INSTANCE_ID = "361d0a8b-94f5-43bd-8d04-77a43a9b4bce";
+const PROCESS_NONCE = "e47ea81b-9e04-449e-8d3d-389cfa0b0a82";
 const KEY = "qa-isolation-key-with-at-least-32-bytes";
 const USERNAME = "qa-agentic-ascent";
 const PASSWORD = "only-for-this-disposable-qa-account";
@@ -27,6 +31,7 @@ function qaEnv(overrides = {}) {
     QA_PASSWORD: PASSWORD,
     QA_RUN_ID: RUN_ID,
     QA_EXPECTED_ENVIRONMENT_ID: ENVIRONMENT_ID,
+    QA_APP_INSTANCE_ID: APP_INSTANCE_ID,
     QA_ATTESTATION_KEY: KEY,
     ...overrides,
   };
@@ -87,7 +92,8 @@ function appFetch({ appIdentity = identity(), responseMode = "valid", onRequest 
     const challenge = headers.get("x-ascent-qa-challenge") ?? "";
     const runId = headers.get("x-ascent-qa-run-id") ?? "";
     const environmentId = headers.get("x-ascent-qa-environment-id") ?? "";
-    if (headers.get("x-ascent-qa-client-proof") !== buildProbeProof({ challenge, runId, environmentId }, KEY)) {
+    const instanceId = headers.get("x-ascent-qa-app-instance-id") ?? "";
+    if (headers.get("x-ascent-qa-client-proof") !== buildProbeProof({ challenge, runId, environmentId, instanceId }, KEY)) {
       return new Response("", { status: 403 });
     }
     const issuedAt = Date.now();
@@ -99,6 +105,8 @@ function appFetch({ appIdentity = identity(), responseMode = "valid", onRequest 
       databaseOid: appIdentity.actual_database_oid,
       challenge: responseMode === "stale-challenge" ? "stale-challenge-value" : challenge,
       runId,
+      instanceId: responseMode === "wrong-instance" ? "2b2c4bd7-9c23-4566-9e20-03a369e28cf4" : instanceId,
+      processNonce: responseMode === "replacement" ? "bddf099a-44c1-43b3-b2ac-5fd768a48a60" : PROCESS_NONCE,
       issuedAt: responseMode === "expired" ? issuedAt - 60_000 : issuedAt,
     };
     payload.proof = buildAttestationProof(payload, KEY);
@@ -111,47 +119,83 @@ function appFetch({ appIdentity = identity(), responseMode = "valid", onRequest 
 describe("temporary onboarding fixture", () => {
   it("restores the exact prior row after temporarily completing onboarding", async () => {
     const before = { json: '{"done":null,"runs":7}', updated_at: "2024-01-02T03:04:05.000Z" };
-    const writes = [];
     const cleanups = [];
     const qaRun = {
       account: { id: "qa-user-001" },
-      async query(sql, values) {
-        writes.push({ sql, values });
-        return sql.startsWith("SELECT") ? { rows: [before] } : { rows: [], rowCount: 1 };
-      },
+      async query() { return { rows: [before], rowCount: 1 }; },
+      fixtures: { async setKv(value) { qaRun.applied = value; } },
       registerCleanup(label, fn) { cleanups.push({ label, fn }); },
     };
     expect(await ensureTemporaryOnboarding(qaRun)).toBe(true);
-    expect(writes[1].sql).toContain("ON CONFLICT (user_id, key)");
-    expect(JSON.parse(writes[1].values[2])).toMatchObject({ runs: 7, done: expect.any(String) });
+    expect(qaRun.applied).toMatchObject({ key: "onboarding", expected: before, updatedAt: expect.any(String) });
+    expect(JSON.parse(qaRun.applied.nextJson)).toMatchObject({ runs: 7, done: expect.any(String) });
     const restored = [];
-    await cleanups[0].fn({ query: async (sql, values) => restored.push({ sql, values }) });
-    expect(restored).toEqual([{
-      sql: "UPDATE kv SET json = $3, updated_at = $4 WHERE user_id = $1 AND key = $2",
-      values: ["qa-user-001", "onboarding", before.json, before.updated_at],
-    }]);
+    await cleanups[0].fn({ fixtures: { async restoreKv(value) { restored.push(value); } } });
+    expect(restored[0]).toMatchObject({ key: "onboarding", before, expectedCurrent: { json: qaRun.applied.nextJson, updated_at: qaRun.applied.updatedAt } });
   });
 
   it("deletes only a newly created onboarding row and skips already completed profiles", async () => {
-    const writes = [];
     const cleanups = [];
-    const makeRun = (row) => ({
-      account: { id: "qa-user-001" },
-      async query(sql, values) {
-        writes.push({ sql, values });
-        return sql.startsWith("SELECT") ? { rows: row ? [row] : [] } : { rows: [], rowCount: 1 };
-      },
-      registerCleanup(label, fn) { cleanups.push({ label, fn }); },
-    });
+    const writes = [];
+    const makeRun = (row) => {
+      const run = {
+        account: { id: "qa-user-001" },
+        async query() { return { rows: row ? [row] : [], rowCount: row ? 1 : 0 }; },
+        fixtures: { async setKv(value) { writes.push(value); } },
+        registerCleanup(label, fn) { cleanups.push({ label, fn }); },
+      };
+      return run;
+    };
     expect(await ensureTemporaryOnboarding(makeRun(null))).toBe(true);
     const removed = [];
-    await cleanups[0].fn({ query: async (sql, values) => removed.push({ sql, values }) });
-    expect(removed).toEqual([{
-      sql: "DELETE FROM kv WHERE user_id = $1 AND key = $2",
-      values: ["qa-user-001", "onboarding"],
-    }]);
+    await cleanups[0].fn({ fixtures: { async restoreKv(value) { removed.push(value); } } });
+    expect(removed[0]).toMatchObject({ before: null, key: "onboarding" });
     expect(await ensureTemporaryOnboarding(makeRun({ json: '{"done":"2024-01-01","runs":1}' }))).toBe(false);
-    expect(writes.filter(({ sql }) => sql.startsWith("INSERT")).length).toBe(1);
+    expect(writes).toHaveLength(1);
+  });
+
+  it("registers a conditional cleanup before an onboarding write with a lost acknowledgement", async () => {
+    const cleanups = [];
+    let attempted;
+    const qaRun = {
+      account: { id: "qa-user-001" },
+      async query() { return { rows: [], rowCount: 0 }; },
+      fixtures: { async setKv(value) { attempted = value; throw new Error("connection closed after commit"); } },
+      registerCleanup(label, fn) { cleanups.push({ label, fn }); },
+    };
+    await expect(ensureTemporaryOnboarding(qaRun)).rejects.toThrow("connection closed after commit");
+    const restored = [];
+    await cleanups[0].fn({ fixtures: { async restoreKv(value) { restored.push(value); } } });
+    expect(restored[0].expectedCurrent).toMatchObject({ json: attempted.nextJson, updated_at: attempted.updatedAt });
+  });
+});
+
+describe("partial fixture initialization", () => {
+  it("registers run-scoped cleanup before the first fixture insert can lose its acknowledgement", async () => {
+    const cleanups = [];
+    const attempted = [];
+    const deleted = [];
+    const pool = {
+      async query() { return { rows: [], rowCount: 0 }; },
+      fixtures: {
+        async insertStudyLog(value) { attempted.push(value); throw new Error("connection closed after commit"); },
+        async deleteStudyFixtureRow(table, id) { deleted.push({ table, id }); },
+        async insertStudyLogReview() { throw new Error("unexpected review insert"); },
+        async insertBoardClaim() { throw new Error("unexpected claim insert"); },
+        async insertLootRoll() { throw new Error("unexpected loot insert"); },
+      },
+    };
+    await expect(seedTodayVisualFixtures(pool, "qa-user-001", "2026-11-30", {
+      runId: RUN_ID,
+      registerCleanup: (label, fn) => cleanups.push({ label, fn }),
+    })).rejects.toThrow("connection closed after commit");
+
+    expect(cleanups).toHaveLength(1);
+    expect(cleanups[0].label).toContain(RUN_ID);
+    expect(attempted[0].id).toMatch(new RegExp(`^${RUN_ID}-today-v2-log-`));
+    await cleanups[0].fn();
+    expect(deleted.map(({ table }) => table)).toEqual(["study_log_reviews", "study_logs", "board_claims", "loot_rolls"]);
+    expect(deleted.every(({ id }) => id.startsWith(`${RUN_ID}-today-v2-`))).toBe(true);
   });
 });
 
@@ -177,6 +221,7 @@ describe("QA isolation preflight", () => {
     ["missing dedicated account", { QA_USERNAME: "" }, /QA_USERNAME/],
     ["missing run identity", { QA_RUN_ID: "" }, /QA_RUN_ID/],
     ["missing environment marker", { QA_EXPECTED_ENVIRONMENT_ID: "" }, /QA_EXPECTED_ENVIRONMENT_ID/],
+    ["missing controlled app instance", { QA_APP_INSTANCE_ID: "" }, /QA_APP_INSTANCE_ID/],
   ])("fails closed for %s before database or HTTP side effects", async (_label, overrides, error) => {
     let opened = 0;
     const fetchImpl = appFetch();
@@ -300,16 +345,15 @@ describe("QA isolation preflight", () => {
     const fetchImpl = appFetch();
     let cleanupCount = 0;
     const priorExitCode = process.exitCode;
-    const fixtureId = "run-owned-test-fixture-01";
     try {
       await expect(withQaRun({ env: qaEnv(), poolFactory: () => pool, fetchImpl }, async (run) => {
         run.registerCleanup("partial fixture", async (context) => {
           cleanupCount += 1;
-          await context.query("DELETE FROM test_logs WHERE user_id = $1 AND id = $2", [context.account.id, fixtureId]);
+          await context.fixtures.restoreRolloverHour(4, 5);
         });
-        await run.query("INSERT INTO test_logs (id, user_id) VALUES ($1, $2)", [fixtureId, run.account.id]);
+        await run.fixtures.setRolloverHour(4, 5);
         process.emit("SIGINT");
-        await expect(run.query("INSERT INTO test_logs (id, user_id) VALUES ($1, $2)", ["after-interrupt", run.account.id]))
+        await expect(run.fixtures.setRolloverHour(5, 6))
           .rejects.toThrow(/interrupted/i);
         throw new Error("simulated interruption");
       })).rejects.toThrow("simulated interruption");
@@ -318,7 +362,7 @@ describe("QA isolation preflight", () => {
     }
     expect(cleanupCount).toBe(1);
     expect(fetchImpl.requests.filter(({ pathname }) => pathname === "/api/qa/isolation").length).toBeGreaterThanOrEqual(2);
-    expect(pool.queries.filter(({ sql }) => /\b(?:INSERT|DELETE)\b/i.test(sql)).map(({ sql }) => sql.match(/\b(?:INSERT|DELETE)\b/i)?.[0]?.toUpperCase())).toEqual(["INSERT", "DELETE"]);
+    expect(pool.queries.filter(({ sql }) => /UPDATE users SET rollover_hour/i.test(sql))).toHaveLength(1);
   });
 
   it("skips cleanup and reports unresolved run-owned records if the app is replaced", async () => {
@@ -339,7 +383,7 @@ describe("QA isolation preflight", () => {
       await withQaRun({ env: qaEnv(), poolFactory: () => pool, fetchImpl: changingFetch }, async (run) => {
         run.registerCleanup("run-owned focus fixture", async (context) => {
           cleanupCount += 1;
-          await context.query("DELETE FROM focus_sessions WHERE user_id = $1 AND id = $2", [context.account.id, "owned-by-this-run"]);
+          await context.fixtures.setRolloverHour(4, 5);
         });
         run.trackFocusSession("owned-by-this-run");
       });
@@ -351,42 +395,95 @@ describe("QA isolation preflight", () => {
     expect(failure.message).toMatch(/cleanup|unresolved/i);
     expect(failure.message).toContain("run-owned focus fixture");
     expect(mutatingRequests(fetchImpl)).toHaveLength(0);
-    expect(pool.queries.some(({ sql }) => /DELETE FROM focus_sessions/i.test(sql))).toBe(false);
+    expect(pool.queries.some(({ sql }) => /UPDATE users SET rollover_hour/i.test(sql))).toBe(false);
   });
 
   it("does not discard an unrelated focus session when a run has no tracked focus ids", async () => {
     const pool = fixturePool();
     const fetchImpl = appFetch();
-    let cleanupSql = "";
     const guardedPool = {
-      async query(text, values) {
-        const sql = typeof text === "string" ? text : text?.text ?? "";
-        if (/\\bDELETE\\b/i.test(sql)) cleanupSql = sql;
-        return pool.query(text, values);
-      },
+      async query(text, values) { return pool.query(text, values); },
       async end() {},
     };
     await withQaRun({ env: qaEnv(), poolFactory: () => guardedPool, fetchImpl }, async (run) => {
       run.registerCleanup("focus cleanup", async (context) => {
-        if (context.ownedFocusSessionIds.length === 0) return;
-        await context.query("DELETE FROM focus_sessions WHERE user_id = $1 AND id = ANY($2::text[])", [
-          context.account.id,
-          context.ownedFocusSessionIds,
-        ]);
+        expect(await context.runOwnedFocusSessionIds()).toEqual([]);
       });
-      expect([...run.ownedFocusSessionIds]).toEqual([]);
+      run.trackFocusSession("observed-unrelated-session");
+      expect([...run.ownedFocusSessionIds]).toEqual(["observed-unrelated-session"]);
     });
-    expect(cleanupSql).toBe("");
   });
 
-  it("rejects an unscoped direct SQL mutation before it reaches PostgreSQL", async () => {
+  it("rejects an unsupported write before it reaches PostgreSQL", async () => {
     const pool = fixturePool();
     const fetchImpl = appFetch();
     await withQaRun({ env: qaEnv(), poolFactory: () => pool, fetchImpl }, async (run) => {
-      await expect(run.query("DELETE FROM focus_sessions", [])).rejects.toThrow(/explicit account or run-owned record scope/i);
+      await expect(run.query("DELETE FROM focus_sessions", [])).rejects.toThrow(/read-only/i);
     });
     expect(pool.queries.some(({ sql }) => /DELETE FROM focus_sessions/i.test(sql))).toBe(false);
     expect(mutatingRequests(fetchImpl)).toHaveLength(0);
+  });
+
+  it("keeps fixture writes inside the fixed owner-bound operation set", async () => {
+    const writes = [];
+    const fixture = createQaFixtureOperations({
+      accountId: "qa-user-001",
+      runId: RUN_ID,
+      read: async (text, values) => ({ rows: [{ rollover_hour: 5 }], rowCount: 1, text, values }),
+      write: async (text, values, expectedRows) => {
+        writes.push({ text, values, expectedRows });
+        return { rows: [{ id: values[0] }], rowCount: 1 };
+      },
+      assertFocusOwned: async () => false,
+    });
+
+    await expect(fixture.deleteStudyFixtureRow("users", `${RUN_ID}-target`)).rejects.toThrow(/unsupported/i);
+    await expect(fixture.insertDayClose({ id: "another-run-target", date: "2026-11-30" })).rejects.toThrow(/bound to this QA run/i);
+    await expect(fixture.backdateFocusSession("external-session", 10)).rejects.toThrow(/not owned/i);
+    expect(writes).toHaveLength(0);
+
+    await expect(fixture.restoreRolloverHour(4, 6)).rejects.toThrow(/changed concurrently/i);
+    expect(writes).toHaveLength(0);
+  });
+
+  it("fails closed on unexpected fixture row counts", async () => {
+    const writes = [];
+    const fixture = createQaFixtureOperations({
+      accountId: "qa-user-001",
+      runId: RUN_ID,
+      read: async () => ({ rows: [{ rollover_hour: 4 }], rowCount: 1 }),
+      write: async (text, values) => {
+        writes.push({ text, values });
+        return { rows: [{ id: "qa-user-001" }, { id: "other-user" }], rowCount: 2 };
+      },
+      assertFocusOwned: async () => false,
+    });
+    await expect(fixture.setRolloverHour(4, 5)).rejects.toThrow(/expected one QA-owned row, found 2/i);
+    expect(writes[0].text).toContain("WHERE id = $1");
+    expect(writes[0].values).toEqual(["qa-user-001", 4, 5]);
+  });
+
+  it("refuses a replaced app after attestation and before a fixture write", async () => {
+    const pool = fixturePool();
+    const originalFetch = appFetch();
+    const replacementFetch = appFetch({ responseMode: "replacement" });
+    let probes = 0;
+    const replacingFetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.url);
+      if (url.pathname === "/api/qa/isolation") {
+        probes += 1;
+        return await (probes === 1 ? originalFetch : replacementFetch)(input, init);
+      }
+      return await originalFetch(input, init);
+    };
+    replacingFetch.requests = originalFetch.requests;
+
+    await expect(withQaRun({ env: qaEnv(), poolFactory: () => pool, fetchImpl: replacingFetch }, async (run) => {
+      run.registerCleanup("replacement fixture", async (context) => context.fixtures.setRolloverHour(4, 5));
+      await run.fixtures.setRolloverHour(4, 5);
+    })).rejects.toThrow(/attestation|identity/i);
+
+    expect(pool.queries.some(({ sql }) => /UPDATE users SET rollover_hour/i.test(sql))).toBe(false);
   });
 
   it("never includes the attestation key, DB URL, password, or proof in errors", async () => {

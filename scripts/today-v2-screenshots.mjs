@@ -23,7 +23,7 @@ const viewports = [
   { width: 1280, height: 900 },
 ];
 
-const pool = { query: (...args) => qaRun.query(...args) };
+const pool = { query: (...args) => qaRun.query(...args), fixtures: qaRun.fixtures };
 const account = qaRun.account;
 await seedTodayVisualFixtures(pool, account.id, gameDayForAccount(account), { runId: qaRun.config.runId, registerCleanup: qaRun.registerCleanup });
 const login = await qaRun.login();

@@ -27,7 +27,7 @@ if (captureOnly && (!captureStates || testCase !== "state-matrix")) {
   throw new Error("--capture-only requires --case state-matrix and --capture-states before|after.");
 }
 
-const pool = { query: (...args) => qaRun.query(...args), end: async () => {} };
+const pool = { query: (...args) => qaRun.query(...args), fixtures: qaRun.fixtures, end: async () => {} };
 const account = qaRun.account;
 await ensureTemporaryOnboarding(qaRun);
 const originalRolloverHour = account.rollover_hour;
@@ -39,7 +39,7 @@ let restoreRestDay = async () => {};
 let restoreCore = async () => {};
 let restoreQueues = async () => {};
 let restoreOpenLoop = async () => {};
-let restoreRollover = async () => { await pool.query("UPDATE users SET rollover_hour = $2 WHERE id = $1", [account.id, originalRolloverHour]); };
+let restoreRollover = async () => { await qaRun.fixtures.restoreRolloverHour(originalRolloverHour, testRolloverHour); };
 let originalTheme = null;
 
 qaRun.registerCleanup("restore Today V2 fixture snapshots", async () => {
@@ -49,7 +49,7 @@ qaRun.registerCleanup("restore Today V2 fixture snapshots", async () => {
   await restoreRestDay();
 });
 qaRun.registerCleanup("restore QA account rollover", restoreRollover);
-await pool.query("UPDATE users SET rollover_hour = $2 WHERE id = $1", [account.id, testRolloverHour]);
+await qaRun.fixtures.setRolloverHour(originalRolloverHour, testRolloverHour);
 account.rollover_hour = testRolloverHour;
 await seedTodayVisualFixtures(pool, account.id, today, { runId: qaRun.config.runId, registerCleanup: qaRun.registerCleanup });
 
@@ -92,16 +92,16 @@ const qaProofHeaders = (request) => Object.fromEntries(
   Object.entries(request.headers()).filter(([name]) => name.toLowerCase().startsWith("x-ascent-qa-")),
 );
 qaRun.registerCleanup("clean up run-owned focus sessions and receipts", async (context) => {
-  const runPrefix = `${qaRun.config.runId}:%`;
+  const runPrefix = `${qaRun.config.runId}:`;
   const started = await context.query(
-    "SELECT payload_json::jsonb ->> 'sessionId' AS id FROM events WHERE user_id = $1 AND type = 'focus.started' AND client_request_id LIKE $2",
+    "SELECT f.id FROM focus_sessions f JOIN events e ON e.user_id = f.user_id AND e.type = 'focus.started' AND e.payload_json::jsonb ->> 'sessionId' = f.id AND left(e.client_request_id, length($2)) = $2 WHERE f.user_id = $1",
     [account.id, runPrefix],
   );
-  const ids = [...new Set([...qaRun.ownedFocusSessionIds, ...started.rows.map((row) => row.id).filter(Boolean)])];
+  const ids = [...new Set(started.rows.map((row) => row.id).filter(Boolean))];
   const manual = await context.query(`
     SELECT e.id
     FROM events e
-    WHERE e.user_id = $1 AND e.type = 'focus.manual' AND e.client_request_id LIKE $2
+    WHERE e.user_id = $1 AND e.type = 'focus.manual' AND left(e.client_request_id, length($2)) = $2
       AND NOT EXISTS (
         SELECT 1 FROM events undone
         WHERE undone.user_id = e.user_id AND undone.type = 'event.undone'
@@ -109,6 +109,7 @@ qaRun.registerCleanup("clean up run-owned focus sessions and receipts", async (c
       )
   `, [account.id, runPrefix]);
   for (const event of manual.rows) {
+    if (!(await context.isEventOwned(event.id))) throw new Error(`Manual focus receipt ${event.id} no longer has run-owned evidence.`);
     const response = await context.fetch("/api/undo", {
       method: "POST",
       headers: { cookie: cookieHeader(), "content-type": "application/json", "x-csrf-token": csrf },
@@ -122,6 +123,7 @@ qaRun.registerCleanup("clean up run-owned focus sessions and receipts", async (c
     [account.id, ids],
   );
   for (const session of sessions.rows.filter((row) => ["running", "paused"].includes(row.status))) {
+    if (!(await context.isFocusSessionOwned(session.id))) throw new Error(`Focus session ${session.id} no longer has run-owned evidence.`);
     const response = await context.fetch("/api/focus", {
       method: "POST",
       headers: { cookie: cookieHeader(), "content-type": "application/json", "x-csrf-token": csrf },
@@ -142,6 +144,7 @@ qaRun.registerCleanup("clean up run-owned focus sessions and receipts", async (c
       )
   `, [account.id, ids]);
   for (const event of stopped.rows) {
+    if (!(await context.isEventOwned(event.id))) throw new Error(`Focus receipt ${event.id} no longer has run-owned evidence.`);
     const response = await context.fetch("/api/undo", {
       method: "POST",
       headers: { cookie: cookieHeader(), "content-type": "application/json", "x-csrf-token": csrf },
@@ -177,10 +180,10 @@ async function request(page, path, body) {
       return response.ok ? response.json() : null;
     });
     const sessionId = body.expectedSessionId ?? body.sessionId ?? current?.session?.id;
-    if (sessionId && !qaRun.ownedFocusSessionIds.has(sessionId)) throw new Error("Refusing to mutate an unowned focus session.");
+    if (sessionId && !(await qaRun.isFocusSessionOwned(sessionId))) throw new Error("Refusing to mutate a focus session without persisted ownership evidence.");
     if (["pause", "resume", "stop", "discard", "idle"].includes(body.action) && !sessionId) throw new Error("Refusing a focus mutation without an expected session ID.");
     if (["pause", "resume", "stop", "discard", "idle"].includes(body.action)) requestBody = { ...body, expectedSessionId: sessionId };
-    if (body.action === "complete-block" && !qaRun.ownedFocusSessionIds.has(body.sessionId)) throw new Error("Refusing to complete an unowned focus session.");
+    if (body.action === "complete-block" && !(await qaRun.isFocusSessionOwned(body.sessionId))) throw new Error("Refusing to complete a focus session without persisted ownership evidence.");
   }
   const result = await page.evaluate(async ({ path, body, csrfToken }) => {
     const response = await fetch(path, {
@@ -191,8 +194,6 @@ async function request(page, path, body) {
     });
     return { ok: response.ok, status: response.status, payload: await response.json() };
   }, { path, body: requestBody, csrfToken: csrf });
-  const sessionId = result.payload?.session?.id;
-  if (sessionId) qaRun.trackFocusSession(sessionId);
   return result;
 }
 
@@ -273,10 +274,7 @@ async function verifyFocusSync() {
     assert.equal(started.ok, true, `second browser starts an external focus session (HTTP ${started.status})`);
     const sessionId = started.payload.session?.id;
     assert.ok(sessionId, "the external browser receives the server-owned session ID");
-    const backdated = await pool.query(
-      "UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2 AND status = 'running'",
-      [sessionId, account.id],
-    );
+    const backdated = await qaRun.fixtures.backdateFocusSession(sessionId, 26);
     assert.equal(backdated.rowCount, 1, "the local fixture contains the new running session");
     const stopped = await request(second, "/api/focus", { action: "stop" });
     assert.equal(stopped.ok, true, `second browser completes the focus session (HTTP ${stopped.status})`);
@@ -302,7 +300,7 @@ async function verifyFocusSync() {
       assert.equal(next.ok, true, `a following ${followup} session starts (HTTP ${next.status})`);
       nextSession = next.payload.session;
       assert.ok(nextSession?.id, "the following session keeps a server-owned identity");
-      await pool.query("UPDATE focus_sessions SET started_at = NOW() - INTERVAL '8 minutes' WHERE id = $1 AND user_id = $2", [nextSession.id, account.id]);
+      await qaRun.fixtures.backdateFocusSession(nextSession.id, 8);
       if (followup === "paused") {
         const paused = await request(second, "/api/focus", { action: "pause" });
         assert.equal(paused.payload.session?.status, "paused");
@@ -602,7 +600,7 @@ async function verifyTodayMutationSerialization() {
         first.off("request", interceptor);
         if (heldMutation && !heldMutation.intercepted.isInterceptResolutionHandled()) await heldMutation.intercepted.abort().catch(() => undefined);
         if (heldReconciliation && !heldReconciliation.intercepted.isInterceptResolutionHandled()) await heldReconciliation.intercepted.abort().catch(() => undefined);
-        await first.setRequestInterception(false).catch(() => undefined);
+  await first.setRequestInterception(true).catch(() => undefined);
       },
     };
   };
@@ -979,10 +977,9 @@ async function verifyPrimaryTaskProjection() {
   );
   assert.ok(original.rowCount > 0, "the local Today fixture includes open primary quests");
   try {
-    await pool.query(
-      "UPDATE quests SET tier_done = 'standard' WHERE user_id = $1 AND date = $2 AND status = 'open'",
-      [account.id, today],
-    );
+    for (const row of original.rows) {
+      await qaRun.fixtures.setQuestTier({ id: row.id, expected: row.tier_done, next: "standard", status: "open" });
+    }
     await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
     await first.$eval(".today-close", (element) => { element.open = true; });
     const count = await first.$eval(".today-close dl", (list) => {
@@ -999,7 +996,7 @@ async function verifyPrimaryTaskProjection() {
     }
   } finally {
     for (const row of original.rows) {
-      await pool.query("UPDATE quests SET tier_done = $2 WHERE id = $1 AND user_id = $3", [row.id, row.tier_done, account.id]);
+      await qaRun.fixtures.restoreQuestTier({ id: row.id, original: row.tier_done, expectedCurrent: "standard", status: "open" });
     }
     await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
   }
@@ -1015,10 +1012,7 @@ async function verifyDelayedAutomaticCompletion() {
     else await first.click("#focus-start");
     await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
     const sessionA = (await focusState(first)).session;
-    await pool.query(
-      "UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2 AND status = 'running'",
-      [sessionA.id, account.id],
-    );
+    await qaRun.fixtures.backdateFocusSession(sessionA.id, 26);
     let heldBlockResponse = null;
     let heldBlockBody = null;
     let resolveBlock;
@@ -1233,7 +1227,7 @@ async function verifyContextualRecommendations() {
   assert.equal(await completionRecommendationId(), null, "ordinary discard does not create a completion suggestion");
 
   const autoCompleted = await startFromToday("video");
-  await pool.query("UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2", [autoCompleted.id, account.id]);
+  await qaRun.fixtures.backdateFocusSession(autoCompleted.id, 26);
   await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await first.waitForSelector(".today-focus [data-action-id='post-learning']", { timeout: 10_000 });
   const exactReceipt = await request(first, `/api/focus?sessionId=${encodeURIComponent(autoCompleted.id)}`);
@@ -1242,7 +1236,7 @@ async function verifyContextualRecommendations() {
   await dismissRecommendation();
 
   const discardCompleted = await startFromToday("tests");
-  await pool.query("UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2", [discardCompleted.id, account.id]);
+  await qaRun.fixtures.backdateFocusSession(discardCompleted.id, 26);
   const blockDiscardDialog = new Promise((resolve) => first.once("dialog", (dialog) => void dialog.accept().then(resolve)));
   await first.click('.today-focus button[title="Discard session"]');
   await blockDiscardDialog;
@@ -1569,10 +1563,7 @@ async function completeBlockInFullscreen(kind) {
   assert.equal(started.postCount, 1, `${kind} Start sends one mutation`);
   const session = (await focusState(first)).session;
   assert.equal(session?.kind, kind, `${kind} selection is persisted on the server`);
-  const backdated = await pool.query(
-    "UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2 AND status = 'running'",
-    [session.id, account.id],
-  );
+  const backdated = await qaRun.fixtures.backdateFocusSession(session.id, 26);
   assert.equal(backdated.rowCount, 1, `${kind} fixture is backdated to the ordinary completed-block threshold`);
   await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await first.waitForSelector('main [data-reason-code="confirmed-focus-completion"]', { timeout: 10_000 });
@@ -1661,19 +1652,16 @@ async function verifyStateMatrix() {
   const yesterday = addDaysIso(today, -1);
   const previousClose = await pool.query("SELECT id, missed_core, rules_active FROM day_closes WHERE user_id = $1 AND date = $2 LIMIT 1", [account.id, yesterday]);
   if (previousClose.rows[0]) {
+    const original = { missedCore: previousClose.rows[0].missed_core, rulesActive: previousClose.rows[0].rules_active };
+    const temporary = { missedCore: true, rulesActive: true };
     restoreOpenLoop = async () => {
-      await pool.query("UPDATE day_closes SET missed_core = $2, rules_active = $3 WHERE id = $1 AND user_id = $4", [previousClose.rows[0].id, previousClose.rows[0].missed_core, previousClose.rows[0].rules_active, account.id]);
+      await qaRun.fixtures.restoreDayClose({ id: previousClose.rows[0].id, original, expectedCurrent: temporary });
     };
-    await pool.query("UPDATE day_closes SET missed_core = TRUE, rules_active = TRUE WHERE id = $1 AND user_id = $2", [previousClose.rows[0].id, account.id]);
+    await qaRun.fixtures.updateDayClose({ id: previousClose.rows[0].id, expected: original, next: temporary });
   } else {
-    const id = `qa-${qaRun.config.runId.slice(0, 8)}-open-loop-${crypto.randomUUID()}`;
-    qaRun.trackRecord(id);
-    restoreOpenLoop = async () => { await pool.query("DELETE FROM day_closes WHERE id = $1 AND user_id = $2", [id, account.id]); };
-    await pool.query(
-      `INSERT INTO day_closes (id, user_id, date, core_tier, penalty_total, standard_day, seed_day, missed_core, shield_used, life_event, rules_active, json, created_at)
-       VALUES ($1, $2, $3, NULL, 0, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, '{}', NOW())`,
-      [id, account.id, yesterday],
-    );
+    const id = `${qaRun.config.runId}-open-loop-${crypto.randomUUID()}`;
+    restoreOpenLoop = async () => { await qaRun.fixtures.deleteDayClose(id); };
+    await qaRun.fixtures.insertDayClose({ id, date: yesterday });
   }
   await first.reload({ waitUntil: "networkidle0" });
   const guidance = await first.$eval('.today-focus [aria-label="Archie recommendation"]', (element) => ({
@@ -1689,31 +1677,27 @@ async function verifyStateMatrix() {
   await restoreOpenLoop();
   restoreOpenLoop = async () => {};
 
-  const priorRest = await pool.query("SELECT json, updated_at FROM kv WHERE user_id = $1 AND key = 'rest.days'", [account.id]);
+  const priorRest = await pool.query("SELECT json, updated_at::text AS updated_at FROM kv WHERE user_id = $1 AND key = 'rest.days'", [account.id]);
+  const priorRestSnapshot = priorRest.rows[0] ?? null;
+  const nextRestJson = JSON.stringify([today]);
+  const nextRestUpdatedAt = new Date().toISOString();
+  const expectedRest = { json: nextRestJson, updated_at: nextRestUpdatedAt };
   restoreRestDay = async () => {
-    if (priorRest.rows[0]) {
-      await pool.query("UPDATE kv SET json = $2, updated_at = $3 WHERE user_id = $1 AND key = 'rest.days'", [account.id, priorRest.rows[0].json, priorRest.rows[0].updated_at]);
-    } else {
-      await pool.query("DELETE FROM kv WHERE user_id = $1 AND key = 'rest.days'", [account.id]);
-    }
+    await qaRun.fixtures.restoreKv({ key: "rest.days", expectedCurrent: expectedRest, before: priorRestSnapshot });
   };
-  await pool.query(
-    `INSERT INTO kv (user_id, key, json, updated_at) VALUES ($1, 'rest.days', $2, NOW())
-     ON CONFLICT (user_id, key) DO UPDATE SET json = EXCLUDED.json, updated_at = NOW()`,
-    [account.id, JSON.stringify([today])],
-  );
+  await qaRun.fixtures.setKv({ key: "rest.days", expected: priorRestSnapshot, nextJson: nextRestJson, updatedAt: nextRestUpdatedAt });
   await first.reload({ waitUntil: "networkidle0" });
   verifyState(/Rest Day/.test(await first.$eval(".today-mode", (element) => element.innerText)), "Rest Day is shown");
   await captureState("rest-day");
   await restoreRestDay();
   restoreRestDay = async () => {};
 
-  const changedCore = await pool.query("SELECT id FROM quests WHERE user_id = $1 AND date = $2 AND kind = 'core'", [account.id, today]);
+  const changedCore = await pool.query("SELECT id, kind FROM quests WHERE user_id = $1 AND date = $2 AND kind = 'core'", [account.id, today]);
   assert.ok(changedCore.rows.length > 0, "the populated local QA account starts with a Core quest");
   restoreCore = async () => {
-    await pool.query("UPDATE quests SET kind = 'core' WHERE user_id = $1 AND id = ANY($2::text[])", [account.id, changedCore.rows.map((row) => row.id)]);
+    for (const row of changedCore.rows) await qaRun.fixtures.restoreQuestKind({ id: row.id, original: row.kind, expectedCurrent: "side" });
   };
-  await pool.query("UPDATE quests SET kind = 'side' WHERE user_id = $1 AND id = ANY($2::text[])", [account.id, changedCore.rows.map((row) => row.id)]);
+  for (const row of changedCore.rows) await qaRun.fixtures.setQuestKind({ id: row.id, expected: row.kind, next: "side" });
   await first.reload({ waitUntil: "networkidle0" });
   verifyState(/No Core mission today/i.test(await first.$eval(".today-core", (element) => element.innerText)), "no-Core state is shown");
   await captureState("no-core");
@@ -1721,16 +1705,19 @@ async function verifyStateMatrix() {
   restoreCore = async () => {};
 
   const adaptive = await pool.query("SELECT id, due_on FROM review_cards WHERE user_id = $1 AND due_on <= $2", [account.id, today]);
-  const fixed = await pool.query("SELECT id FROM study_log_reviews WHERE user_id = $1 AND status = 'pending' AND due_on <= $2", [account.id, today]);
+  const fixed = await pool.query("SELECT id, status FROM study_log_reviews WHERE user_id = $1 AND status = 'pending' AND due_on <= $2", [account.id, today]);
   restoreQueues = async () => {
     for (const row of adaptive.rows) {
       const dueOn = row.due_on instanceof Date ? row.due_on.toISOString().slice(0, 10) : String(row.due_on).slice(0, 10);
-      await pool.query("UPDATE review_cards SET due_on = $3 WHERE id = $1 AND user_id = $2", [row.id, account.id, dueOn]);
+      await qaRun.fixtures.restoreReviewCardDueOn({ id: row.id, original: dueOn, expectedCurrent: "2999-01-01" });
     }
-    if (fixed.rows.length) await pool.query("UPDATE study_log_reviews SET status = 'pending' WHERE user_id = $1 AND id = ANY($2::text[])", [account.id, fixed.rows.map((row) => row.id)]);
+    for (const row of fixed.rows) await qaRun.fixtures.restoreStudyLogReviewStatus({ id: row.id, original: row.status, expectedCurrent: "canceled" });
   };
-  await pool.query("UPDATE review_cards SET due_on = $3 WHERE user_id = $1 AND due_on <= $2", [account.id, today, "2999-01-01"]);
-  if (fixed.rows.length) await pool.query("UPDATE study_log_reviews SET status = 'canceled' WHERE user_id = $1 AND id = ANY($2::text[])", [account.id, fixed.rows.map((row) => row.id)]);
+  for (const row of adaptive.rows) {
+    const dueOn = row.due_on instanceof Date ? row.due_on.toISOString().slice(0, 10) : String(row.due_on).slice(0, 10);
+    await qaRun.fixtures.setReviewCardDueOn({ id: row.id, expected: dueOn, next: "2999-01-01" });
+  }
+  for (const row of fixed.rows) await qaRun.fixtures.setStudyLogReviewStatus({ id: row.id, expected: row.status, next: "canceled" });
   await first.reload({ waitUntil: "networkidle0" });
   const emptyQueue = await first.$eval(".today-queue", (element) => element.innerText);
   verifyState(/No adaptive cards are due/.test(emptyQueue), "the empty queue shows no adaptive cards due");
@@ -1757,7 +1744,7 @@ async function verifyStateMatrix() {
   };
   const started = await request(second, "/api/focus", { action: "start", kind: "video", clientRequestId: `today-v2-state-${crypto.randomUUID()}` });
   verifyState(started.ok, "the disposable account starts a focus session");
-  await pool.query("UPDATE focus_sessions SET started_at = NOW() - INTERVAL '8 minutes' WHERE id = $1 AND user_id = $2", [started.payload.session.id, account.id]);
+  await qaRun.fixtures.backdateFocusSession(started.payload.session.id, 8);
   await first.reload({ waitUntil: "networkidle0" });
   verifyState(/Running/.test(await first.$eval(".today-focus", (element) => element.innerText)), "running focus is shown");
   verifyState(JSON.stringify(await weeklyFromPage()) === JSON.stringify(await weeklyFromDatabase()), "running elapsed time is excluded from the recorded weekly chart");

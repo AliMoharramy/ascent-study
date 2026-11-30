@@ -23,21 +23,22 @@ const cookieHeader = () => [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
 
 async function call(path, init = {}) {
   const method = (init.method ?? "GET").toUpperCase();
+  const url = new URL(path, base);
   const headers = new Headers({ cookie: cookieHeader(), ...(init.headers ?? {}) });
-  if (method !== "GET" && method !== "HEAD") {
-    if (jar.has("ascent_csrf")) headers.set("x-csrf-token", decodeURIComponent(jar.get("ascent_csrf")));
-    const proof = await qaRun.mutationHeaders(method, new URL(path, base).pathname);
-    for (const [name, value] of Object.entries(proof)) headers.set(name, value);
-  }
-  const res = await fetch(base + path, { redirect: "manual", ...init, method, headers, signal: AbortSignal.timeout(90_000) });
+  if (method !== "GET" && method !== "HEAD" && jar.has("ascent_csrf")) headers.set("x-csrf-token", decodeURIComponent(jar.get("ascent_csrf")));
+  const proof = await qaRun.mutationHeaders(method, `${url.pathname}${url.search}`);
+  for (const [name, value] of Object.entries(proof)) headers.set(name, value);
+  const res = await fetch(url, { redirect: "manual", ...init, method, headers, signal: AbortSignal.timeout(90_000) });
   remember(res);
   return res;
 }
 const json = (path, body) => call(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
 qaRun.registerCleanup("undo QA smoke test event", async (context) => {
-  const rows = await context.query("SELECT id FROM events WHERE user_id = $1 AND client_request_id = $2 AND type = 'test.logged'", [qaRun.account.id, clientIds.test]);
+  const scopedRequestId = `${qaRun.config.runId}:${clientIds.test}`;
+  const rows = await context.query("SELECT id FROM events WHERE user_id = $1 AND client_request_id = $2 AND type = 'test.logged'", [qaRun.account.id, scopedRequestId]);
   for (const row of rows.rows) {
+    if (!(await context.isEventOwned(row.id))) throw new Error("The smoke test event no longer has run-owned evidence.");
     const response = await context.fetch("/api/undo", {
       method: "POST",
       headers: { cookie: cookieHeader(), "x-csrf-token": jar.get("ascent_csrf") },
@@ -47,11 +48,7 @@ qaRun.registerCleanup("undo QA smoke test event", async (context) => {
   }
 });
 qaRun.registerCleanup("remove QA smoke study-log records", async (context) => {
-  const rows = await context.query("SELECT id FROM study_logs WHERE user_id = $1 AND client_request_id = $2", [qaRun.account.id, clientIds.study]);
-  const ids = rows.rows.map((row) => row.id);
-  if (!ids.length) return;
-  await context.query("DELETE FROM study_log_reviews WHERE user_id = $1 AND study_log_id = ANY($2::text[])", [qaRun.account.id, ids]);
-  await context.query("DELETE FROM study_logs WHERE user_id = $1 AND id = ANY($2::text[])", [qaRun.account.id, ids]);
+  await context.fixtures.cleanupRunStudyLogs();
 });
 
 function check(name, ok, detail = "") {

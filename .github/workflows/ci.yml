@@ -95,17 +95,18 @@ jobs:
         run: |
           set -euo pipefail
           QA_EXPECTED_ENVIRONMENT_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_APP_INSTANCE_ID="$(cat /proc/sys/kernel/random/uuid)"
           QA_ATTESTATION_KEY="$(openssl rand -hex 32)"
           QA_PASSWORD="$(openssl rand -base64 24 | tr -d '\n')"
           QA_RUN_ID="$(cat /proc/sys/kernel/random/uuid)"
           echo "::add-mask::$QA_ATTESTATION_KEY"
           echo "::add-mask::$QA_PASSWORD"
 
-          docker stop ascent
           docker run --rm --network ascent-ci \
             -e DATABASE_URL=postgresql://ascent:ci-only@ascent-pg/ascent \
             -e ASCENT_PASSWORD="$QA_PASSWORD" \
-            the-ascent:tools npm run user:create -- "$QA_USERNAME" "CI QA"
+            -e QA_USERNAME="$QA_USERNAME" \
+            the-ascent:tools npm run qa:create-account
           docker run --rm --network ascent-ci \
             -e QA_BOOTSTRAP_DATABASE_URL=postgresql://ascent:ci-only@ascent-pg/ascent \
             -e QA_USERNAME="$QA_USERNAME" \
@@ -117,6 +118,7 @@ jobs:
             -e DATABASE_URL=postgresql://ascent:ci-only@ascent-pg/ascent \
             -e QA_ISOLATION_ENABLED=true \
             -e QA_EXPECTED_ENVIRONMENT_ID="$QA_EXPECTED_ENVIRONMENT_ID" \
+            -e QA_APP_INSTANCE_ID="$QA_APP_INSTANCE_ID" \
             -e QA_ATTESTATION_KEY="$QA_ATTESTATION_KEY" \
             -e QA_USERNAME="$QA_USERNAME" -e DISABLE_JOBS=true \
             the-ascent:tools node_modules/.bin/next dev -p 3000 -H 0.0.0.0
@@ -124,14 +126,21 @@ jobs:
           curl -fsS localhost:3001/healthz
 
           export QA_APP_BASE_URL=http://127.0.0.1:3001
+          export QA_NORMAL_APP_BASE_URL=http://127.0.0.1:3000
           export QA_DATABASE_URL=postgresql://ascent:ci-only@127.0.0.1:55432/ascent
-          export QA_PASSWORD QA_RUN_ID QA_EXPECTED_ENVIRONMENT_ID QA_ATTESTATION_KEY QA_USERNAME
+          export QA_PASSWORD QA_RUN_ID QA_EXPECTED_ENVIRONMENT_ID QA_APP_INSTANCE_ID QA_ATTESTATION_KEY QA_USERNAME
           export CHROME_PATH=/usr/bin/google-chrome
-          npm run test:browser:today-v2 -- --case all
-
-          QA_RUN_ID="$(cat /proc/sys/kernel/random/uuid)"
-          export QA_RUN_ID
-          node scripts/smoke.mjs
+          run_qa() {
+            export QA_RUN_ID="$(cat /proc/sys/kernel/random/uuid)"
+            "$@"
+          }
+          run_qa node scripts/qa-isolation-adversarial.mjs
+          run_qa npm run test:browser:today-v2 -- --case all
+          run_qa node scripts/smoke.mjs
+          run_qa node scripts/study-log-recovery.browser.mjs
+          run_qa node scripts/screenshots.mjs --out "$RUNNER_TEMP/ascent-screenshots"
+          run_qa node scripts/today-v2-screenshots.mjs --out "$RUNNER_TEMP/today-v2-screenshots" --tag after
+          run_qa node scripts/visual-regression.mjs
       - name: Stop isolated smoke containers
         if: always()
         run: docker rm -f ascent ascent-qa ascent-pg || true

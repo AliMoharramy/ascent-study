@@ -1,6 +1,7 @@
 import { currentStudyGameDay, studyLogSubmissionSchema } from "@/domain/studyLog";
 import { api, body } from "@/server/http";
 import { listStudyLogs, reconcileStudyLogMutations, submitStudyLog } from "@/server/studyLogs";
+import { scopeQaClientRequestId } from "@/server/qaIsolation";
 
 function summaryResponse(logs: Awaited<ReturnType<typeof listStudyLogs>>["items"]) {
   return logs.map(({ log, reviews }) => ({
@@ -26,12 +27,18 @@ export const GET = api(async ({ db, userId, session, req }) => {
   const url = new URL(req.url);
   const requestIds = url.searchParams.get("requestIds");
   if (requestIds !== null) {
-    const reconciled = await reconcileStudyLogMutations(db, userId, requestIds.split(","));
+    const requestedIds = requestIds.split(",");
+    const scopedRequestIds = requestedIds.map((id) => scopeQaClientRequestId(req, id) as string);
+    const originalByScopedId = new Map(scopedRequestIds.map((id, index) => [id, requestedIds[index]]));
+    const reconciled = await reconcileStudyLogMutations(db, userId, scopedRequestIds);
     return {
       today,
       nextCursor: null,
-      studyLogs: summaryResponse(reconciled.studyLogs),
-      acceptedRequestIds: reconciled.acceptedRequestIds,
+      studyLogs: summaryResponse(reconciled.studyLogs).map((log) => ({
+        ...log,
+        clientRequestId: originalByScopedId.get(log.clientRequestId) ?? log.clientRequestId,
+      })),
+      acceptedRequestIds: reconciled.acceptedRequestIds.map((id) => originalByScopedId.get(id) ?? id),
     };
   }
   const rawLimit = url.searchParams.get("limit");
@@ -50,5 +57,8 @@ export const GET = api(async ({ db, userId, session, req }) => {
 export const POST = api(async ({ db, userId, req, session }) => {
   const input = studyLogSubmissionSchema.parse(await body(req));
   const today = currentStudyGameDay(new Date(), session.user.timezone, session.user.rolloverHour);
-  return await submitStudyLog(db, userId, input, today);
+  return await submitStudyLog(db, userId, {
+    ...input,
+    clientRequestId: scopeQaClientRequestId(req, input.clientRequestId),
+  }, today);
 }, { mutating: true });

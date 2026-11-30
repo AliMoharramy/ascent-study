@@ -10,6 +10,7 @@ export default defineConfig({
     exclude: [
       ...configDefaults.exclude,
       "**/*.pg.test.ts",
+      "**/*.pg.test.mjs",
       "src/db/schema.test.ts",
       "src/events/projections.test.ts",
       "src/server/{services,game,intelligence,life,r45,r5,reference,rollover,seed}.test.ts",

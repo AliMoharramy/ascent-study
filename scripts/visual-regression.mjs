@@ -59,10 +59,15 @@ try {
       const shot = PNG.sync.read(await page.screenshot({ type: "png" }));
       const name = `${theme}${p.replaceAll("/", "-")}.png`;
       const baselinePath = path.join(DIR, name);
-      if (update || !fs.existsSync(baselinePath)) {
+      if (update) {
         fs.mkdirSync(DIR, { recursive: true });
         fs.writeFileSync(baselinePath, PNG.sync.write(shot));
-        console.log(`${update ? "updated" : "created"} baseline ${name}`);
+        console.log(`updated baseline ${name}`);
+        continue;
+      }
+      if (!fs.existsSync(baselinePath)) {
+        console.error(`FAIL ${name}: baseline is missing; review and run with --update explicitly`);
+        failures++;
         continue;
       }
       const baseline = PNG.sync.read(fs.readFileSync(baselinePath));

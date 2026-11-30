@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { verify } from "@node-rs/argon2";
 import { Pool } from "pg";
+import { createQaFixtureOperations } from "./qa-fixtures.mjs";
 
 const REQUIRED_ENV = [
   "QA_APP_BASE_URL",
@@ -9,11 +10,11 @@ const REQUIRED_ENV = [
   "QA_PASSWORD",
   "QA_RUN_ID",
   "QA_EXPECTED_ENVIRONMENT_ID",
+  "QA_APP_INSTANCE_ID",
   "QA_ATTESTATION_KEY",
 ];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const LOOPBACKS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-const MUTATION = /\b(?:INSERT|UPDATE|DELETE|TRUNCATE|CREATE|ALTER|DROP|GRANT|REVOKE|COMMENT|VACUUM|REFRESH|CALL|DO)\b/i;
 const MAX_ATTESTATION_AGE_MS = 30_000;
 const PROBE_PATH = "/api/qa/isolation";
 
@@ -76,11 +77,13 @@ export function loadQaConfig(env = process.env) {
   if (!/^qa-[a-z0-9][a-z0-9-]{1,61}$/i.test(username) || username.toLowerCase() === "qa-demo") throw configError("QA_USERNAME (use a dedicated qa-* account)");
   const runId = required(env, "QA_RUN_ID").toLowerCase();
   const expectedEnvironmentId = required(env, "QA_EXPECTED_ENVIRONMENT_ID").toLowerCase();
+  const appInstanceId = required(env, "QA_APP_INSTANCE_ID").toLowerCase();
   if (!UUID.test(runId)) throw configError("QA_RUN_ID");
   if (!UUID.test(expectedEnvironmentId)) throw configError("QA_EXPECTED_ENVIRONMENT_ID");
+  if (!UUID.test(appInstanceId)) throw configError("QA_APP_INSTANCE_ID");
   const attestationKey = required(env, "QA_ATTESTATION_KEY");
   if (Buffer.byteLength(attestationKey) < 32) throw configError("QA_ATTESTATION_KEY (minimum 32 bytes)");
-  return { appBaseUrl, databaseUrl, username, password: required(env, "QA_PASSWORD"), runId, expectedEnvironmentId, attestationKey };
+  return { appBaseUrl, databaseUrl, username, password: required(env, "QA_PASSWORD"), runId, expectedEnvironmentId, appInstanceId, attestationKey };
 }
 
 function hmac(message, key) {
@@ -93,26 +96,28 @@ function safeEqualHex(a, b) {
 }
 
 function canonicalAttestation(payload) {
-  return [payload.environmentId, payload.ownerUserId, payload.username, payload.systemIdentifier, payload.databaseOid, payload.challenge, payload.runId, String(payload.issuedAt)].join("\n");
+  return [payload.environmentId, payload.ownerUserId, payload.username, payload.systemIdentifier, payload.databaseOid,
+    payload.challenge, payload.runId, payload.instanceId, payload.processNonce, String(payload.issuedAt)].join("\n");
 }
 
-export function buildProbeProof({ challenge, runId, environmentId }, key) {
-  return hmac(["probe", challenge, runId, environmentId].join("\n"), key);
+export function buildProbeProof({ challenge, runId, environmentId, instanceId }, key) {
+  return hmac(["probe", challenge, runId, environmentId, instanceId].join("\n"), key);
 }
 
 export function buildAttestationProof(payload, key) {
   return hmac(canonicalAttestation(payload), key);
 }
 
-export function buildMutationProof({ method, pathname, runId, environmentId, issuedAt, nonce }, key) {
-  return hmac(["mutation", method.toUpperCase(), pathname, runId, environmentId, String(issuedAt), nonce].join("\n"), key);
+export function buildMutationProof({ method, pathname, runId, environmentId, instanceId, processNonce, issuedAt, nonce }, key) {
+  return hmac(["request", method.toUpperCase(), pathname, runId, environmentId, instanceId, processNonce, String(issuedAt), nonce].join("\n"), key);
 }
 
-export function verifyMutationProof({ method, pathname, runId, environmentId, issuedAt, nonce, proof }, key, now = Date.now()) {
+export function verifyMutationProof({ method, pathname, runId, environmentId, instanceId, processNonce, issuedAt, nonce, proof }, key, now = Date.now()) {
   if (typeof pathname !== "string" || !pathname.startsWith("/") || pathname.startsWith("//")) return false;
-  if (!UUID.test(runId ?? "") || !UUID.test(environmentId ?? "") || !Number.isSafeInteger(Number(issuedAt)) ||
+  if (!UUID.test(runId ?? "") || !UUID.test(environmentId ?? "") || !UUID.test(instanceId ?? "") ||
+      typeof processNonce !== "string" || !UUID.test(processNonce) || !Number.isSafeInteger(Number(issuedAt)) ||
       Math.abs(now - Number(issuedAt)) > MAX_ATTESTATION_AGE_MS || !/^[0-9a-f]{48}$/i.test(nonce ?? "")) return false;
-  return safeEqualHex(proof, buildMutationProof({ method, pathname, runId, environmentId, issuedAt, nonce }, key));
+  return safeEqualHex(proof, buildMutationProof({ method, pathname, runId, environmentId, instanceId, processNonce, issuedAt, nonce }, key));
 }
 
 export const QA_DATABASE_IDENTITY_SQL = `
@@ -171,8 +176,35 @@ function rowFor(result, label) {
   return result.rows[0];
 }
 
-function isSqlMutation(sql) {
-  return MUTATION.test(String(sql).replace(/--[^\n]*/g, " ").replace(/\/\*[\s\S]*?\*\//g, " "));
+function readOnlyStatement(sql) {
+  const text = String(sql).trim().replace(/;\s*$/, "");
+  if (!/^SELECT\b/i.test(text) || text.includes(";")) {
+    throw new Error("QA query access is read-only; use a supported fixture operation for writes.");
+  }
+  return text;
+}
+
+export async function executeReadOnlyTransaction(pool, query) {
+  if (typeof pool.connect !== "function") throw new TypeError("QA read-only transactions require a PostgreSQL pool with connect().");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN READ ONLY");
+    const result = await client.query(query);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function executeReadOnly(pool, sql, values) {
+  const text = readOnlyStatement(sql);
+  const query = { text, values: Array.isArray(values) ? values : [], queryMode: "extended" };
+  if (typeof pool.connect !== "function") return await pool.query(query);
+  return await executeReadOnlyTransaction(pool, query);
 }
 
 function safeErrorMessage(error, config) {
@@ -190,38 +222,25 @@ function safeError(error, config) {
 }
 
 export async function ensureTemporaryOnboarding(qaRun) {
-  const result = await qaRun.query("SELECT json, updated_at FROM kv WHERE user_id = $1 AND key = $2", [qaRun.account.id, "onboarding"]);
+  const result = await qaRun.query("SELECT json, updated_at::text AS updated_at FROM kv WHERE user_id = $1 AND key = $2", [qaRun.account.id, "onboarding"]);
   const before = result.rows[0] ?? null;
   let value = { done: null, runs: 0 };
   try {
-    const parsed = before ? JSON.parse(before.json) : null;
+    const parsed = before ? (typeof before.json === "string" ? JSON.parse(before.json) : before.json) : null;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) value = parsed;
   } catch {
     // Match the application's fallback for malformed profile JSON, then restore the raw original row.
   }
   if (value.done) return false;
 
+  const nextJson = JSON.stringify({ ...value, done: new Date().toISOString().slice(0, 10) });
+  const updatedAt = new Date().toISOString();
+  const expectedCurrent = { json: nextJson, updated_at: updatedAt };
   qaRun.registerCleanup("restore temporary QA onboarding profile", async (context) => {
-    if (before) {
-      await context.query("UPDATE kv SET json = $3, updated_at = $4 WHERE user_id = $1 AND key = $2", [
-        qaRun.account.id, "onboarding", before.json, before.updated_at,
-      ]);
-    } else {
-      await context.query("DELETE FROM kv WHERE user_id = $1 AND key = $2", [qaRun.account.id, "onboarding"]);
-    }
+    await context.fixtures.restoreKv({ key: "onboarding", expectedCurrent, before });
   });
-  await qaRun.query("INSERT INTO kv (user_id, key, json, updated_at) VALUES ($1, $2, $3, now()) ON CONFLICT (user_id, key) DO UPDATE SET json = EXCLUDED.json, updated_at = EXCLUDED.updated_at", [
-    qaRun.account.id, "onboarding", JSON.stringify({ ...value, done: new Date().toISOString().slice(0, 10) }),
-  ]);
+  await qaRun.fixtures.setKv({ key: "onboarding", expected: before, nextJson, updatedAt });
   return true;
-}
-
-function assertRunOwnedSql(sql, values, accountId, trackedIds) {
-  const normalized = String(sql).replace(/--[^\n]*/g, " ").replace(/\/\*[\s\S]*?\*\//g, " ");
-  const bound = Array.isArray(values) ? values.flat(Infinity).map(String) : [];
-  const scopedTable = /\buser_id\b|\busers\b/i.test(normalized);
-  const scopedValue = bound.includes(String(accountId)) || [...trackedIds].some((id) => bound.includes(String(id)));
-  if (!scopedTable || !scopedValue) throw new Error("QA SQL mutation lacks an explicit account or run-owned record scope.");
 }
 
 export async function withQaRun(options, callback) {
@@ -243,6 +262,8 @@ export async function withQaRun(options, callback) {
   let cleaningUp = false;
   let interruptClose = Promise.resolve();
   let expectedIdentity;
+  let expectedAppProcessNonce;
+  let fixtureOperations;
   let account;
   let primaryError;
   let result;
@@ -273,7 +294,8 @@ export async function withQaRun(options, callback) {
       "x-ascent-qa-challenge": challenge,
       "x-ascent-qa-run-id": config.runId,
       "x-ascent-qa-environment-id": config.expectedEnvironmentId,
-      "x-ascent-qa-client-proof": buildProbeProof({ challenge, runId: config.runId, environmentId: config.expectedEnvironmentId }, config.attestationKey),
+      "x-ascent-qa-app-instance-id": config.appInstanceId,
+      "x-ascent-qa-client-proof": buildProbeProof({ challenge, runId: config.runId, environmentId: config.expectedEnvironmentId, instanceId: config.appInstanceId }, config.attestationKey),
     };
     let response;
     try { response = await fetchImpl(`${config.appBaseUrl}${PROBE_PATH}`, { method: "GET", headers, redirect: "error" }); }
@@ -292,7 +314,9 @@ export async function withQaRun(options, callback) {
       actualDatabaseOid: payload.databaseOid,
       markerCount: 1,
     };
+    if (!expectedAppProcessNonce) expectedAppProcessNonce = payload.processNonce;
     if (payload.challenge !== challenge || payload.runId !== config.runId || payload.issuedAt == null ||
+        payload.instanceId !== config.appInstanceId || !UUID.test(payload.processNonce ?? "") || payload.processNonce !== expectedAppProcessNonce ||
         Math.abs(Date.now() - Number(payload.issuedAt)) > MAX_ATTESTATION_AGE_MS || !safeEqualHex(payload.proof, buildAttestationProof(payload, config.attestationKey)) ||
         !sameIdentity(appIdentity, expectedIdentity)) throw new Error("QA application and fixture database identity attestation did not match.");
     return appIdentity;
@@ -310,19 +334,27 @@ export async function withQaRun(options, callback) {
     return verifyCurrentIdentity();
   }
 
+  async function writeFixture(text, values, expectedRows, { allowZero = false } = {}) {
+    if (typeof text !== "string" || !Array.isArray(values)) throw new TypeError("QA fixture writes must use a parameterized operation.");
+    await assertCurrent();
+    const result = await pool.query({ text, values, queryMode: "extended" });
+    if (result?.rowCount !== expectedRows && !(allowZero && result?.rowCount === 0)) {
+      throw new Error(`QA fixture operation expected ${expectedRows} affected row(s), found ${result?.rowCount ?? 0}.`);
+    }
+    return result;
+  }
+
   const scope = {
-    config: { appBaseUrl: config.appBaseUrl, username: config.username, runId: config.runId, expectedEnvironmentId: config.expectedEnvironmentId },
+    config: { appBaseUrl: config.appBaseUrl, username: config.username, runId: config.runId, expectedEnvironmentId: config.expectedEnvironmentId, appInstanceId: config.appInstanceId },
     get account() { return account; },
+    get fixtures() {
+      if (!fixtureOperations) throw new Error("QA fixture operations are unavailable before identity verification.");
+      return fixtureOperations;
+    },
     ownedFocusSessionIds,
     ownedEventIds,
     ownedRecordIds,
-    query: async (sql, values) => {
-      if (isSqlMutation(sql)) {
-        assertRunOwnedSql(sql, values, account?.id, [...ownedFocusSessionIds, ...ownedEventIds, ...ownedRecordIds]);
-        await assertCurrent();
-      }
-      return rawQuery(sql, values);
-    },
+    query: async (sql, values) => await executeReadOnly(pool, sql, values),
     registerCleanup(label, fn) {
       if (typeof label !== "string" || !label.trim() || typeof fn !== "function") throw new TypeError("Cleanup requires a label and callback.");
       cleanup.push({ label: label.trim(), fn });
@@ -331,14 +363,56 @@ export async function withQaRun(options, callback) {
     trackEvent(id) { if (typeof id === "string" && id) ownedEventIds.add(id); },
     trackRecord(id) { if (typeof id === "string" && id) ownedRecordIds.add(id); },
     assertCurrent,
+    async isFocusSessionOwned(id) {
+      if (typeof id !== "string" || !id) return false;
+      const result = await scope.query(`
+        SELECT f.id
+        FROM focus_sessions f
+        JOIN events e ON e.user_id = f.user_id AND e.type = 'focus.started'
+          AND e.payload_json::jsonb ->> 'sessionId' = f.id
+          AND left(e.client_request_id, length($2)) = $2
+        WHERE f.user_id = $1 AND f.id = $3
+        LIMIT 1
+      `, [account.id, `${config.runId}:`, id]);
+      return result.rowCount === 1;
+    },
+    async runOwnedFocusSessionIds() {
+      const result = await scope.query(`
+        SELECT DISTINCT f.id
+        FROM focus_sessions f
+        JOIN events e ON e.user_id = f.user_id AND e.type = 'focus.started'
+          AND e.payload_json::jsonb ->> 'sessionId' = f.id
+          AND left(e.client_request_id, length($2)) = $2
+        WHERE f.user_id = $1
+      `, [account.id, `${config.runId}:`]);
+      return result.rows.map((row) => row.id);
+    },
+    async isEventOwned(id) {
+      if (typeof id !== "string" || !id) return false;
+      const result = await scope.query(`
+        SELECT target.id FROM events target
+        WHERE target.user_id = $1 AND target.id = $2 AND (
+          left(target.client_request_id, length($3)) = $3
+          OR (target.type IN ('focus.stopped', 'focus.manual') AND EXISTS (
+            SELECT 1 FROM events started WHERE started.user_id = target.user_id AND started.type = 'focus.started'
+              AND left(started.client_request_id, length($3)) = $3
+              AND started.payload_json::jsonb ->> 'sessionId' = target.payload_json::jsonb ->> 'sessionId'
+          ))
+        ) LIMIT 1
+      `, [account.id, id, `${config.runId}:`]);
+      return result.rowCount === 1;
+    },
     async mutationHeaders(method, pathname) {
       await assertCurrent();
       const issuedAt = Date.now();
       const nonce = randomBytes(24).toString("hex");
-      const proof = buildMutationProof({ method, pathname, runId: config.runId, environmentId: config.expectedEnvironmentId, issuedAt, nonce }, config.attestationKey);
+      const proof = buildMutationProof({ method, pathname, runId: config.runId, environmentId: config.expectedEnvironmentId,
+        instanceId: config.appInstanceId, processNonce: expectedAppProcessNonce, issuedAt, nonce }, config.attestationKey);
       return {
         "x-ascent-qa-run-id": config.runId,
         "x-ascent-qa-environment-id": config.expectedEnvironmentId,
+        "x-ascent-qa-app-instance-id": config.appInstanceId,
+        "x-ascent-qa-app-process-nonce": expectedAppProcessNonce,
         "x-ascent-qa-issued-at": String(issuedAt),
         "x-ascent-qa-nonce": nonce,
         "x-ascent-qa-client-proof": proof,
@@ -349,9 +423,7 @@ export async function withQaRun(options, callback) {
       if (url.origin !== config.appBaseUrl) throw new Error("QA request target is outside the verified application origin.");
       const method = (init.method ?? "GET").toUpperCase();
       const headers = new Headers(init.headers);
-      if (method !== "GET" && method !== "HEAD") {
-        for (const [key, value] of Object.entries(await scope.mutationHeaders(method, url.pathname))) headers.set(key, value);
-      }
+      for (const [key, value] of Object.entries(await scope.mutationHeaders(method, `${url.pathname}${url.search}`))) headers.set(key, value);
       return fetchImpl(url.toString(), { ...init, method, headers, redirect: "error" });
     },
     async login() {
@@ -385,51 +457,55 @@ export async function withQaRun(options, callback) {
     async installBrowserGuard(page) {
       browserPages.add(page);
       page.once("close", () => browserPages.delete(page));
-      await page.exposeFunction("__ascentQaTrackRecord", (id) => {
-        if (typeof id === "string" && id) ownedRecordIds.add(id);
-      });
-      await page.exposeFunction("__ascentQaMutationProof", async (method, pathname, origin) => {
+      await page.setBypassServiceWorker(true);
+      await page.setRequestInterception(true);
+      let customInterception = false;
+      const enableInterception = page.setRequestInterception.bind(page);
+      page.setRequestInterception = async (enabled) => {
+        customInterception = enabled;
+        return await enableInterception(true);
+      };
+      const guardRequest = async (request) => {
         try {
-          if (origin !== config.appBaseUrl) throw new Error("External browser mutation blocked.");
-          return await scope.mutationHeaders(method, pathname);
+          const url = new URL(request.url());
+          if (url.origin !== config.appBaseUrl || request.redirectChain().length > 0) {
+            guardErrors.push("Browser request blocked because it left the attested origin or followed a redirect.");
+            await request.abort("blockedbyclient");
+            return;
+          }
+          const method = request.method().toUpperCase();
+          const pathname = `${url.pathname}${url.search}`;
+          const issuedAt = Date.now();
+          const nonce = randomBytes(24).toString("hex");
+          if (!expectedAppProcessNonce) throw new Error("QA application process was not attested.");
+          const proof = buildMutationProof({ method, pathname, runId: config.runId, environmentId: config.expectedEnvironmentId,
+            instanceId: config.appInstanceId, processNonce: expectedAppProcessNonce, issuedAt, nonce }, config.attestationKey);
+          const originalHeaders = request.headers.bind(request);
+          const proofHeaders = {
+            "x-ascent-qa-run-id": config.runId,
+            "x-ascent-qa-environment-id": config.expectedEnvironmentId,
+            "x-ascent-qa-app-instance-id": config.appInstanceId,
+            "x-ascent-qa-app-process-nonce": expectedAppProcessNonce,
+            "x-ascent-qa-issued-at": String(issuedAt),
+            "x-ascent-qa-nonce": nonce,
+            "x-ascent-qa-client-proof": proof,
+          };
+          request.headers = () => ({ ...originalHeaders(), ...proofHeaders });
+          const originalContinue = request.continue.bind(request);
+          request.continue = async (overrides = {}) => await originalContinue({
+            ...overrides,
+            headers: { ...originalHeaders(), ...(overrides.headers ?? {}), ...proofHeaders },
+          });
+          if (!customInterception) await request.continue();
         } catch (error) {
-          guardErrors.push(error instanceof Error ? error.message : "Browser mutation blocked.");
-          throw new Error("QA browser mutation proof could not be issued.");
+          guardErrors.push(error instanceof Error ? error.message : "Browser request proof could not be issued.");
+          await request.abort("blockedbyclient").catch(() => undefined);
         }
-      });
-      await page.evaluateOnNewDocument(() => {
-        const nativeFetch = window.fetch.bind(window);
-        window.fetch = async (input, init = {}) => {
-          const target = typeof input === "string" || input instanceof URL ? String(input) : input.url;
-          const url = new URL(target, window.location.href);
-          const method = String(init.method ?? (!(typeof input === "string" || input instanceof URL) ? input.method : "GET")).toUpperCase();
-          if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
-            const proof = await window.__ascentQaMutationProof(method, url.pathname, url.origin);
-            const headers = new Headers(!(typeof input === "string" || input instanceof URL) ? input.headers : undefined);
-            new Headers(init.headers).forEach((value, name) => headers.set(name, value));
-            for (const [name, value] of Object.entries(proof)) headers.set(name, value);
-            init = { ...init, headers };
-          }
-          return nativeFetch(input, init);
-        };
-      });
-      page.on("response", async (response) => {
-        try {
-          const url = new URL(response.url());
-          const method = response.request().method().toUpperCase();
-          if (url.origin !== config.appBaseUrl || ["GET", "HEAD"].includes(method)) return;
-          const payload = await response.json();
-          if (url.pathname === "/api/focus" && method === "POST") {
-            const id = payload?.session?.id;
-            if (typeof id === "string" && id) ownedFocusSessionIds.add(id);
-          }
-          const createdId = url.pathname === "/api/study-logs" && method === "POST" ? payload?.log?.id : null;
-          if (typeof createdId === "string" && createdId) ownedRecordIds.add(createdId);
-        } catch { /* Non-JSON and failed responses do not create a tracked focus record. */ }
-      });
+      };
+      page.on("request", guardRequest);
     },
     async checkBrowserGuards() {
-      if (guardErrors.length) throw new AggregateError(guardErrors.map((message) => new Error(message)), "Browser mutation guard rejected one or more requests.");
+      if (guardErrors.length) throw new AggregateError(guardErrors.map((message) => new Error(message)), "Browser request guard rejected one or more requests.");
     },
   };
 
@@ -448,6 +524,13 @@ export async function withQaRun(options, callback) {
     try { passwordOk = await verify(String(row.password_hash), config.password); } catch { passwordOk = false; }
     if (!passwordOk) throw new Error("QA account credentials do not match the verified environment.");
     account = { id: String(row.account_id ?? row.owner_user_id), username: row.username, timezone: row.timezone, rollover_hour: row.rollover_hour };
+    fixtureOperations = createQaFixtureOperations({
+      accountId: account.id,
+      runId: config.runId,
+      read: (text, values) => scope.query(text, values),
+      write: writeFixture,
+      assertFocusOwned: (id) => scope.isFocusSessionOwned(id),
+    });
     await verifyApp();
     if (interrupted) throw new Error("QA run interrupted before the test body started.");
     const openSessions = await rawQuery(

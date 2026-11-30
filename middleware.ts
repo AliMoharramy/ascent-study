@@ -29,6 +29,14 @@ function csp(nonce: string): string {
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+  const qaMarked = [...req.headers.keys()].some((name) => name.toLowerCase().startsWith("x-ascent-qa-"));
+  const qaConfigured = process.env.QA_ISOLATION_ENABLED === "true" && process.env.NODE_ENV === "development";
+  if (qaMarked && !qaConfigured) {
+    return new NextResponse("QA-marked requests are not accepted by this application instance.", {
+      status: 403,
+      headers: { "cache-control": "no-store" },
+    });
+  }
   if (pathname.startsWith("/api/")) return NextResponse.next();
 
   const nonce = btoa(crypto.randomUUID());
@@ -37,6 +45,7 @@ export function middleware(req: NextRequest) {
   h.set("x-nonce", nonce);
   h.set("Content-Security-Policy", policy);
   h.set("x-pathname", pathname);
+  h.set("x-search", req.nextUrl.search);
 
   if (!PUBLIC.some((p) => pathname === p || pathname.startsWith(`${p}/`)) && !req.cookies.get("ascent_session")) {
     const url = req.nextUrl.clone();
