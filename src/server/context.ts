@@ -18,12 +18,13 @@ export const requireUser = cache(async function requireUser() {
   const requestHeaders = await headers();
   const requestTarget = requestHeaders.get("x-ascent-request-target") ??
     `${requestHeaders.get("x-pathname") ?? ""}${requestHeaders.get("x-search") ?? ""}`;
-  const request = new Request(`http://qa-request.invalid${requestTarget}`, { method: "GET", headers: requestHeaders });
+  const requestMethod = requestHeaders.get("x-ascent-request-method") ?? "GET";
+  const request = new Request(`http://qa-request.invalid${requestTarget}`, { method: requestMethod, headers: requestHeaders });
   const qaProofError = await enforceQaRequestProof(request, db, { id: session.user.id, username: session.user.username });
   if (qaProofError) {
     if (process.env.QA_LOG_GATE_DENIALS === "true") {
       const target = new URL(request.url);
-      console.warn(`[qa-isolation] SSR gate denial: ${qaProofError.status} proof=${qaRequestProofFailureCode(request) ?? "other"} target=${target.pathname} queryLength=${target.search.length} runHeader=${requestHeaders.has("x-ascent-qa-run-id")} targetHeader=${requestHeaders.has("x-ascent-request-target")}`);
+      console.warn(`[qa-isolation] SSR gate denial: ${qaProofError.status} proof=${qaRequestProofFailureCode(request) ?? "other"} method=${request.method} target=${target.pathname} queryLength=${target.search.length} runHeader=${requestHeaders.has("x-ascent-qa-run-id")} targetHeader=${requestHeaders.has("x-ascent-request-target")} methodHeader=${requestHeaders.has("x-ascent-request-method")}`);
     }
     notFound();
   }
