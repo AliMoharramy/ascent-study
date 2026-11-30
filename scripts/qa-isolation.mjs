@@ -217,8 +217,14 @@ function safeErrorMessage(error, config) {
 
 function safeError(error, config) {
   const message = safeErrorMessage(error, config);
-  if (error instanceof AggregateError) return new AggregateError([...error.errors].map((inner) => safeError(inner, config)), message);
-  return new Error(message);
+  const result = error instanceof AggregateError
+    ? new AggregateError([...error.errors].map((inner) => safeError(inner, config)), message)
+    : new Error(message);
+  if (error instanceof Error && error.stack) {
+    const frames = error.stack.split("\n").slice(1, 7).map((frame) => safeErrorMessage(frame, config));
+    result.stack = `${result.name}: ${message}${frames.length ? `\n${frames.join("\n")}` : ""}`;
+  }
+  return result;
 }
 
 export async function ensureTemporaryOnboarding(qaRun) {
