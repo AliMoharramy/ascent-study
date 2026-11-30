@@ -20,7 +20,12 @@ export const requireUser = cache(async function requireUser() {
     `${requestHeaders.get("x-pathname") ?? ""}${requestHeaders.get("x-search") ?? ""}`;
   const request = new Request(`http://qa-request.invalid${requestTarget}`, { method: "GET", headers: requestHeaders });
   const qaProofError = await enforceQaRequestProof(request, db, { id: session.user.id, username: session.user.username });
-  if (qaProofError) notFound();
+  if (qaProofError) {
+    if (process.env.QA_LOG_GATE_DENIALS === "true") {
+      console.warn(`[qa-isolation] SSR gate denial: ${qaProofError.status} ${qaProofError.message}`);
+    }
+    notFound();
+  }
   await ensureDefaultConfig(db, session.user.id);
   const cfg = await currentConfig(db, session.user.id);
   const tz = session.user.timezone;

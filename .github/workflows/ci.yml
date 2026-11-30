@@ -94,6 +94,7 @@ jobs:
           QA_USERNAME: qa-ci-smoke
         run: |
           set -euo pipefail
+          trap 'status=$?; if [ "$status" -ne 0 ]; then docker logs ascent-qa 2>&1 | grep -F "[qa-isolation] SSR gate denial" | tail -20 || true; fi; exit "$status"' EXIT
           QA_EXPECTED_ENVIRONMENT_ID="$(cat /proc/sys/kernel/random/uuid)"
           QA_APP_INSTANCE_ID="$(cat /proc/sys/kernel/random/uuid)"
           QA_ATTESTATION_KEY="$(openssl rand -hex 32)"
@@ -117,6 +118,7 @@ jobs:
           docker run -d --name ascent-qa --network ascent-ci -p 3001:3000 \
             -e DATABASE_URL=postgresql://ascent:ci-only@ascent-pg/ascent \
             -e QA_ISOLATION_ENABLED=true \
+            -e QA_LOG_GATE_DENIALS=true \
             -e QA_EXPECTED_ENVIRONMENT_ID="$QA_EXPECTED_ENVIRONMENT_ID" \
             -e QA_APP_INSTANCE_ID="$QA_APP_INSTANCE_ID" \
             -e QA_ATTESTATION_KEY="$QA_ATTESTATION_KEY" \
