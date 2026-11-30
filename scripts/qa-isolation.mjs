@@ -473,8 +473,10 @@ export async function withQaRun(options, callback) {
       const guardRequest = async (request) => {
         try {
           const url = new URL(request.url());
-          if (url.origin !== config.appBaseUrl || request.redirectChain().length > 0) {
-            guardErrors.push("Browser request blocked because it left the attested origin or followed a redirect.");
+          const redirectCount = request.redirectChain().length;
+          if (url.origin !== new URL(config.appBaseUrl).origin || redirectCount > 0) {
+            const reason = url.origin !== new URL(config.appBaseUrl).origin ? `origin=${url.origin}` : `redirects=${redirectCount}`;
+            guardErrors.push(`Browser request blocked outside the attested transport boundary (${reason}).`);
             await request.abort("blockedbyclient");
             return;
           }
