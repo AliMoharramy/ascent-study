@@ -157,7 +157,17 @@ try {
     };
   });
 
-  await page.goto(`${base}/study-log`, { waitUntil: "networkidle0" });
+  await page.goto(`${base}/study-log`, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => {
+    const recoveryPending = [...document.querySelectorAll('[role="status"]')].some((node) =>
+      node.textContent?.includes("Checking for an unconfirmed study-log request before enabling submission."),
+    );
+    return !recoveryPending &&
+      document.querySelector('input[placeholder="e.g. Breadth-first search"]') &&
+      document.querySelector("textarea") &&
+      document.querySelector('input[type="date"]') &&
+      document.querySelector('input[type="checkbox"]');
+  });
 
   const topic = `Recovery browser ${qaRun.config.runId.slice(0, 8)}-${Date.now()}`;
   const sourceText =
@@ -166,6 +176,10 @@ try {
   await page.locator('input[placeholder="e.g. Breadth-first search"]').fill(topic);
   await page.locator("textarea").fill(sourceText);
   await page.locator('input[type="checkbox"]').click();
+  await page.waitForFunction(() => {
+    const save = document.querySelector("form button");
+    return save instanceof HTMLButtonElement && !save.disabled;
+  });
   await page.locator("form button").click();
   await page.waitForFunction(
     () =>
