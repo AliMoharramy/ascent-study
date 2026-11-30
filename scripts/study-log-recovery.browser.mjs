@@ -255,6 +255,14 @@ try {
   }
   console.log("PASS Study Log recovery browser observed the expected lost-response state.");
 
+  await page.waitForFunction((expectedTopic) => {
+    const history = document.querySelector('section[aria-labelledby="history-heading"]');
+    return !!history && [...history.querySelectorAll("li button")].some((button) =>
+      button.textContent?.includes(expectedTopic),
+    );
+  }, {}, topic);
+  console.log("PASS Study Log rendered the committed entry before reload.");
+
   const beforeReload = await page.evaluate(() => ({
     raw: sessionStorage.getItem("study-log.recovery.v1"),
     testState: window.__studyLogRecoveryTest,
