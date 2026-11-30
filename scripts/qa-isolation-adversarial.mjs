@@ -132,7 +132,11 @@ async function verifyBrowserTransport(run, cookies) {
     page.off("request", redirect);
     await page.setRequestInterception(false);
     await new Promise((resolve) => setTimeout(resolve, 400));
-    await assert.rejects(run.checkBrowserGuards(), /blocked because it left the attested origin or followed a redirect/i);
+    await assert.rejects(run.checkBrowserGuards(), (error) =>
+      error instanceof AggregateError && error.errors.some((inner) =>
+        /blocked because it left the attested origin or followed a redirect/i.test(inner.message),
+      ),
+    );
     assert.equal(sinkRequests.length, 0, "cross-origin fetch, XHR, beacon, form, navigation, and redirect never reached the sink");
   } finally {
     await browser?.close().catch(() => undefined);

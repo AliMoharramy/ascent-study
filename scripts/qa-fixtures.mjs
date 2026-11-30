@@ -116,13 +116,13 @@ export function createQaFixtureOperations({ accountId, runId, read, write, asser
       }
       if (expected) {
         const result = await write(
-          "UPDATE kv SET json = $5::jsonb, updated_at = $6::timestamptz WHERE user_id = $1 AND key = $2 AND json IS NOT DISTINCT FROM $3::jsonb AND updated_at IS NOT DISTINCT FROM $4::timestamptz RETURNING json, updated_at::text AS updated_at",
+          "UPDATE kv SET json = $5, updated_at = $6::timestamptz WHERE user_id = $1 AND key = $2 AND json IS NOT DISTINCT FROM $3 AND updated_at IS NOT DISTINCT FROM $4::timestamptz RETURNING json, updated_at::text AS updated_at",
           [accountId, key, expected.json, expected.updated_at, nextJson, updatedAt], 1,
         );
         return assertOne(result, "QA key/value snapshot update");
       }
       return assertOne(await write(
-        "INSERT INTO kv (user_id, key, json, updated_at) VALUES ($1, $2, $3::jsonb, $4::timestamptz) ON CONFLICT (user_id, key) DO NOTHING RETURNING json, updated_at::text AS updated_at",
+        "INSERT INTO kv (user_id, key, json, updated_at) VALUES ($1, $2, $3, $4::timestamptz) ON CONFLICT (user_id, key) DO NOTHING RETURNING json, updated_at::text AS updated_at",
         [accountId, key, nextJson, updatedAt], 1,
       ), "QA key/value fixture insert");
     },
@@ -132,7 +132,7 @@ export function createQaFixtureOperations({ accountId, runId, read, write, asser
       const current = await read("SELECT json, updated_at::text AS updated_at FROM kv WHERE user_id = $1 AND key = $2", [accountId, key]);
       if (before) {
         const originalStillThere = await read(
-          "SELECT key FROM kv WHERE user_id = $1 AND key = $2 AND json IS NOT DISTINCT FROM $3::jsonb AND updated_at IS NOT DISTINCT FROM $4::timestamptz",
+          "SELECT key FROM kv WHERE user_id = $1 AND key = $2 AND json IS NOT DISTINCT FROM $3 AND updated_at IS NOT DISTINCT FROM $4::timestamptz",
           [accountId, key, before.json, before.updated_at],
         );
         if (originalStillThere.rowCount === 1) return;
@@ -140,18 +140,18 @@ export function createQaFixtureOperations({ accountId, runId, read, write, asser
         return;
       }
       const appliedFixture = await read(
-        "SELECT key FROM kv WHERE user_id = $1 AND key = $2 AND json IS NOT DISTINCT FROM $3::jsonb AND updated_at IS NOT DISTINCT FROM $4::timestamptz",
+        "SELECT key FROM kv WHERE user_id = $1 AND key = $2 AND json IS NOT DISTINCT FROM $3 AND updated_at IS NOT DISTINCT FROM $4::timestamptz",
         [accountId, key, expectedCurrent.json, expectedCurrent.updated_at],
       );
       if (appliedFixture.rowCount !== 1) throw new Error("QA key/value snapshot changed concurrently; restoration was skipped.");
       if (before) {
         assertOne(await write(
-          "UPDATE kv SET json = $5::jsonb, updated_at = $6::timestamptz WHERE user_id = $1 AND key = $2 AND json IS NOT DISTINCT FROM $3::jsonb AND updated_at IS NOT DISTINCT FROM $4::timestamptz RETURNING key",
+          "UPDATE kv SET json = $5, updated_at = $6::timestamptz WHERE user_id = $1 AND key = $2 AND json IS NOT DISTINCT FROM $3 AND updated_at IS NOT DISTINCT FROM $4::timestamptz RETURNING key",
           [accountId, key, expectedCurrent.json, expectedCurrent.updated_at, before.json, before.updated_at], 1,
         ), "QA key/value snapshot restore");
       } else {
         assertOne(await write(
-          "DELETE FROM kv WHERE user_id = $1 AND key = $2 AND json IS NOT DISTINCT FROM $3::jsonb AND updated_at IS NOT DISTINCT FROM $4::timestamptz RETURNING key",
+          "DELETE FROM kv WHERE user_id = $1 AND key = $2 AND json IS NOT DISTINCT FROM $3 AND updated_at IS NOT DISTINCT FROM $4::timestamptz RETURNING key",
           [accountId, key, expectedCurrent.json, expectedCurrent.updated_at], 1,
         ), "QA key/value fixture cleanup");
       }
