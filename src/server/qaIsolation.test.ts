@@ -7,7 +7,7 @@ const key = "server-side-qa-isolation-key-with-at-least-32-bytes";
 const environmentId = "7a4d1977-5aef-4f6a-90bb-8ad06b59d1a2";
 const instanceId = "361d0a8b-94f5-43bd-8d04-77a43a9b4bce";
 const runId = "25de9d5e-704c-46aa-b4fc-60f5351016e2";
-const processNonce = (globalThis as typeof globalThis & { __ascentQaAppProcessNonce?: string }).__ascentQaAppProcessNonce!;
+const processNonce = (process as typeof process & { __ascentQaAppProcessNonce?: string }).__ascentQaAppProcessNonce!;
 
 afterEach(() => vi.unstubAllEnvs());
 

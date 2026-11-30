@@ -5,9 +5,13 @@ import type { Db } from "@/db/client";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_AGE_MS = 30_000;
-const processGlobal = globalThis as typeof globalThis & { __ascentQaAppProcessNonce?: string };
-const APP_PROCESS_NONCE = processGlobal.__ascentQaAppProcessNonce ?? (processGlobal.__ascentQaAppProcessNonce = randomUUID());
-const consumedRequestNonces = new Map<string, number>();
+type QaProcessState = typeof process & {
+  __ascentQaAppProcessNonce?: string;
+  __ascentQaConsumedRequestNonces?: Map<string, number>;
+};
+const processState = process as QaProcessState;
+const APP_PROCESS_NONCE = processState.__ascentQaAppProcessNonce ?? (processState.__ascentQaAppProcessNonce = randomUUID());
+const consumedRequestNonces = processState.__ascentQaConsumedRequestNonces ?? (processState.__ascentQaConsumedRequestNonces = new Map());
 const IDENTITY_SQL = `
 SELECT m.environment_id::text AS "environmentId",
        m.owner_user_id::text AS "ownerUserId",
