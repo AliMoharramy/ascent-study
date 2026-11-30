@@ -168,13 +168,11 @@ export async function assertQaFocusSessionOwned(db: Db, userId: string, req: Req
   const runId = req.headers.get("x-ascent-qa-run-id")?.toLowerCase() ?? "";
   if (!UUID.test(runId) || !sessionId) return false;
   const evidence = await queryOne<{ id: string }>(db, sql`
-    SELECT f.id
-    FROM public.focus_sessions f
-    JOIN public.events e ON e.user_id = f.user_id
-      AND e.type = 'focus.started'
-      AND e.payload_json::jsonb ->> 'sessionId' = f.id
+    SELECT e.id
+    FROM public.events e
+    WHERE e.user_id = ${userId} AND e.type = 'focus.started'
+      AND e.payload_json::jsonb ->> 'sessionId' = ${sessionId}
       AND left(e.client_request_id, length(${`${runId}:`})) = ${`${runId}:`}
-    WHERE f.user_id = ${userId} AND f.id = ${sessionId}
     LIMIT 1
   `);
   return Boolean(evidence);

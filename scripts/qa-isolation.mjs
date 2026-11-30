@@ -366,12 +366,11 @@ export async function withQaRun(options, callback) {
     async isFocusSessionOwned(id) {
       if (typeof id !== "string" || !id) return false;
       const result = await scope.query(`
-        SELECT f.id
-        FROM focus_sessions f
-        JOIN events e ON e.user_id = f.user_id AND e.type = 'focus.started'
-          AND e.payload_json::jsonb ->> 'sessionId' = f.id
+        SELECT e.id
+        FROM events e
+        WHERE e.user_id = $1 AND e.type = 'focus.started'
+          AND e.payload_json::jsonb ->> 'sessionId' = $3
           AND left(e.client_request_id, length($2)) = $2
-        WHERE f.user_id = $1 AND f.id = $3
         LIMIT 1
       `, [account.id, `${config.runId}:`, id]);
       return result.rowCount === 1;
