@@ -738,6 +738,7 @@ async function verifyTodayMutationSerialization() {
   assert.equal((await focusState(second)).session, null, "Finish reconciliation leaves no open session");
 
   // Discard also uses a synchronous guard even when both clicks land before React disables the button.
+  await first.waitForSelector("#focus-start:not(:disabled)", { timeout: 5_000 });
   await first.evaluate(() => {
     window.__r2OriginalConfirm = window.confirm;
     window.confirm = () => true;
