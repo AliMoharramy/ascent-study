@@ -168,6 +168,7 @@ try {
       document.querySelector('input[type="date"]') &&
       document.querySelector('input[type="checkbox"]');
   });
+  console.log("PASS Study Log recovery form rendered and recovery initialized.");
 
   const topic = `Recovery browser ${qaRun.config.runId.slice(0, 8)}-${Date.now()}`;
   const sourceText =
@@ -180,14 +181,31 @@ try {
     const save = document.querySelector("form button");
     return save instanceof HTMLButtonElement && !save.disabled;
   });
+  console.log("PASS Study Log recovery submit control is enabled.");
   await page.locator("form button").click();
-  await page.waitForFunction(
-    () =>
-      [...document.querySelectorAll('[role="alert"]')].some((node) =>
-        node.textContent?.includes("connection ended before the save was confirmed"),
-      ),
-    { timeout: 30_000 },
-  );
+  try {
+    await page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('[role="alert"]')].some((node) =>
+          node.textContent?.includes("connection ended before the save was confirmed"),
+        ),
+      { timeout: 30_000 },
+    );
+  } catch (cause) {
+    const diagnostics = await page.evaluate(() => {
+      const state = window.__studyLogRecoveryTest;
+      return {
+        path: location.pathname,
+        submissionCount: state?.submissionRequestIds?.length ?? 0,
+        originalSubmissionStatus: state?.originalSubmissionStatus ?? 0,
+        lostSubmissionResponse: state?.lostSubmissionResponse ?? false,
+        lostFirstReconciliation: state?.lostFirstReconciliation ?? false,
+        alert: document.querySelector('[role="alert"]')?.textContent ?? null,
+      };
+    });
+    throw new Error(`Study Log recovery did not render the expected lost-response state: ${JSON.stringify(diagnostics)}`, { cause });
+  }
+  console.log("PASS Study Log recovery browser observed the expected lost-response state.");
 
   const beforeReload = await page.evaluate(() => ({
     raw: sessionStorage.getItem("study-log.recovery.v1"),
