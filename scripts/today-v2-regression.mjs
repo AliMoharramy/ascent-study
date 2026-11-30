@@ -716,7 +716,25 @@ async function verifyTodayMutationSerialization() {
   } finally {
     await stopHeld.cleanup();
   }
-  await first.waitForSelector('.today-focus [data-reason-code="confirmed-focus-completion"]', { timeout: 5_000 });
+  try {
+    await first.waitForSelector('.today-focus [data-reason-code="confirmed-focus-completion"]', { timeout: 5_000 });
+  } catch {
+    const state = await first.evaluate(async (sessionId) => {
+      let reconciliation = null;
+      let current = null;
+      try { reconciliation = await (await fetch(`/api/focus?sessionId=${encodeURIComponent(sessionId)}`)).json(); } catch { /* Report the rendered state when the API is unavailable. */ }
+      try { current = await (await fetch("/api/focus")).json(); } catch { /* Report the rendered state when the API is unavailable. */ }
+      const focus = document.querySelector(".today-focus");
+      return {
+        recommendationReason: focus?.querySelector("[data-reason-code]")?.getAttribute("data-reason-code") ?? null,
+        recommendationAction: focus?.querySelector("[data-action-id]")?.getAttribute("data-action-id") ?? null,
+        text: (focus?.innerText ?? "").slice(0, 500),
+        completion: reconciliation?.completion ?? null,
+        currentSession: current?.session ? { id: current.session.id, status: current.session.status } : null,
+      };
+    }, sessionA.id).catch(() => null);
+    throw new Error(`Today Finish completion receipt did not render: ${JSON.stringify(state)}`);
+  }
   assert.equal((await focusState(second)).session, null, "Finish reconciliation leaves no open session");
 
   // Discard also uses a synchronous guard even when both clicks land before React disables the button.
