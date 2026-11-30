@@ -646,7 +646,7 @@ async function verifyTodayMutationSerialization() {
         first.off("request", interceptor);
         if (heldMutation && !heldMutation.intercepted.isInterceptResolutionHandled()) await heldMutation.intercepted.abort().catch(() => undefined);
         if (heldReconciliation && !heldReconciliation.intercepted.isInterceptResolutionHandled()) await heldReconciliation.intercepted.abort().catch(() => undefined);
-  await first.setRequestInterception(true).catch(() => undefined);
+        await first.setRequestInterception(false).catch(() => undefined);
       },
     };
   };
