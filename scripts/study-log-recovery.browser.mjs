@@ -290,7 +290,54 @@ try {
     window.__studyLogRecoveryTest.delayNextReconciliation = true;
     window.__studyLogRecoveryPersistTest();
   });
-  await page.reload({ waitUntil: "domcontentloaded" });
+  const reloadEvents = [];
+  const recordMainFrameRequest = (kind, request) => {
+    try {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        const url = new URL(request.url());
+        reloadEvents.push({ kind, method: request.method(), path: url.pathname });
+      }
+    } catch {
+      reloadEvents.push({ kind, requestState: "unavailable" });
+    }
+  };
+  const onRequest = (request) => recordMainFrameRequest("request", request);
+  const onRequestFinished = (request) => {
+    recordMainFrameRequest("finished", request);
+    const last = reloadEvents.at(-1);
+    if (last?.kind === "finished") last.status = request.response()?.status() ?? null;
+  };
+  const onRequestFailed = (request) => {
+    recordMainFrameRequest("failed", request);
+    const last = reloadEvents.at(-1);
+    if (last?.kind === "failed") last.failure = request.failure()?.errorText ?? "unknown";
+  };
+  const onMainFrameNavigated = (frame) => {
+    if (frame === page.mainFrame()) reloadEvents.push({ kind: "navigated", path: new URL(frame.url()).pathname });
+  };
+  const onDomContentLoaded = () => reloadEvents.push({ kind: "domcontentloaded" });
+  page.on("request", onRequest);
+  page.on("requestfinished", onRequestFinished);
+  page.on("requestfailed", onRequestFailed);
+  page.on("framenavigated", onMainFrameNavigated);
+  page.on("domcontentloaded", onDomContentLoaded);
+  try {
+    await page.reload({ waitUntil: "domcontentloaded" });
+  } catch (cause) {
+    const documentState = await page.evaluate(() => ({
+      path: location.pathname,
+      readyState: document.readyState,
+      instrumentationLoaded: !!window.__studyLogRecoveryTest,
+      delayStarted: window.__studyLogRecoveryTest?.reconciliationDelayStarted ?? null,
+    })).catch(() => null);
+    throw new Error("Study Log document reload timed out: " + JSON.stringify({ reloadEvents, documentState }), { cause });
+  } finally {
+    page.off("request", onRequest);
+    page.off("requestfinished", onRequestFinished);
+    page.off("requestfailed", onRequestFailed);
+    page.off("framenavigated", onMainFrameNavigated);
+    page.off("domcontentloaded", onDomContentLoaded);
+  }
   try {
     await page.waitForFunction(() => window.__studyLogRecoveryTest?.reconciliationDelayStarted, {
       timeout: 30_000,
