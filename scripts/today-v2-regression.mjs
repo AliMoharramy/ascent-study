@@ -275,11 +275,20 @@ async function verifyFocusSync() {
         return match !== null && Number(match[1]) === value;
       }, { timeout: 12_000 }, { target: selector, expression: pattern, value: expected });
     } catch {
-      const observed = await first.evaluate(({ target, expression }) => {
+      const state = await first.evaluate(async ({ target, expression }) => {
+        const element = document.querySelector(target);
         const match = (document.querySelector(target)?.innerText ?? "").match(new RegExp(expression, "i"));
-        return match ? Number(match[1]) : null;
+        let apiStatus = null;
+        try { apiStatus = (await fetch("/api/quests", { credentials: "same-origin" })).status; } catch { /* Keep diagnostics bounded to rendered status. */ }
+        return {
+          observed: match ? Number(match[1]) : null,
+          selectorPresent: Boolean(element),
+          mainPresent: Boolean(document.querySelector("main")),
+          notFound: /not found|404|sign in|not signed in/i.test(document.body?.innerText ?? ""),
+          apiStatus,
+        };
       }, { target: selector, expression: pattern }).catch(() => null);
-      throw new Error(`${label} projection did not refresh: expected ${expected}, observed ${observed}, page ${first.url()}.`);
+      throw new Error(`${label} projection did not refresh: expected ${expected}, state ${JSON.stringify(state)}, page ${first.url()}.`);
     }
   };
 
