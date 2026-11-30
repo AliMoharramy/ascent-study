@@ -35,6 +35,19 @@ const localHour = Number(new Intl.DateTimeFormat("en", { timeZone: account.timez
 // Keep disposable browser mutations on the account's current Game Day so task assertions see today's open quests.
 const testRolloverHour = Math.max(0, localHour - 1);
 const today = gameDayForAccount({ ...account, rollover_hour: testRolloverHour });
+if (testCase === "all" || testCase === "state-matrix") {
+  const openLoopDate = addDaysIso(today, -1);
+  const openLoopFixtureId = `${qaRun.config.runId}-open-loop-${crypto.randomUUID()}`;
+  await qaRun.fixtures.insertDayClose({ id: openLoopFixtureId, date: openLoopDate });
+  qaRun.registerCleanup("remove run-owned Today V2 Open Loop fixture", async () => {
+    await qaRun.fixtures.deleteDayClose(openLoopFixtureId);
+  });
+  await qaRun.fixtures.updateDayClose({
+    id: openLoopFixtureId,
+    expected: { missedCore: true, rulesActive: true },
+    next: { missedCore: false, rulesActive: true },
+  });
+}
 let restoreRestDay = async () => {};
 let restoreCore = async () => {};
 let restoreQueues = async () => {};
