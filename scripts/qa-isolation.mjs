@@ -475,7 +475,9 @@ export async function withQaRun(options, callback) {
           const url = new URL(request.url());
           const redirectCount = request.redirectChain().length;
           if (url.origin !== new URL(config.appBaseUrl).origin || redirectCount > 0) {
-            const reason = url.origin !== new URL(config.appBaseUrl).origin ? `origin=${url.origin}` : `redirects=${redirectCount}`;
+            const reason = url.origin !== new URL(config.appBaseUrl).origin
+              ? `origin=${url.origin}; protocol=${url.protocol}`
+              : `redirects=${redirectCount}`;
             guardErrors.push(`Browser request blocked because it left the attested origin or followed a redirect (${reason}).`);
             await request.abort("blockedbyclient");
             return;
