@@ -166,10 +166,26 @@ qaRun.registerCleanup("restore QA account theme", async (context) => {
 let rscRequests = 0;
 let focusGetRequests = 0;
 let focusPostRequests = 0;
+let latestFocusPostResponse = null;
 first.on("request", (request) => {
   if (new URL(request.url()).searchParams.has("_rsc")) rscRequests += 1;
   if (request.method() === "GET" && new URL(request.url()).pathname === "/api/focus") focusGetRequests += 1;
   if (request.method() === "POST" && new URL(request.url()).pathname === "/api/focus") focusPostRequests += 1;
+});
+first.on("response", async (response) => {
+  const request = response.request();
+  if (request.method() !== "POST" || new URL(request.url()).pathname !== "/api/focus") return;
+  let payload = null;
+  try { payload = await response.json(); } catch { /* Preserve status if the API does not return JSON. */ }
+  let action = null;
+  try { action = JSON.parse(request.postData() ?? "{}").action ?? null; } catch { /* Keep response diagnostics bounded. */ }
+  latestFocusPostResponse = {
+    status: response.status(),
+    action,
+    errorCode: payload?.error?.code ?? null,
+    errorMessage: payload?.error?.message ?? null,
+    sessionStatus: payload?.session?.status ?? null,
+  };
 });
 
 async function request(page, path, body) {
@@ -765,8 +781,9 @@ async function verifyTodayMutationSerialization() {
           apiStatus: status,
           session: current?.session ? { id: current.session.id, status: current.session.status } : null,
         };
-      }).catch(() => null);
-      throw new Error(`Today post-Finish Start did not reach running state: ${JSON.stringify({ postCount: focusPostRequests - beforeDiscardStart, state })}`);
+      }).catch((error) => ({ evaluationError: String(error).slice(0, 240) }));
+      const serverState = await focusState(second).catch((error) => ({ diagnosticError: String(error).slice(0, 240) }));
+      throw new Error(`Today post-Finish Start did not reach running state: ${JSON.stringify({ postCount: focusPostRequests - beforeDiscardStart, postResponse: latestFocusPostResponse, serverState, pageUrl: first.url(), state })}`);
     }
     const discardedSession = (await focusState(second)).session;
     const discardHeld = await holdFocusAction("discard", discardedSession.id);
