@@ -107,7 +107,7 @@ async function verifyBrowserTransport(run, cookies) {
       await image.decode();
       document.body.append(image);
       return image.naturalWidth === 1 && image.naturalHeight === 1;
-    }, "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxIiBoZWlnaHQiPSIxIi8+");
+    }, "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxIiBoZWlnaHQ9IjEiPjxyZWN0IHdpZHRoPSIxIiBoZWlnaHQ9IjEiIGZpbGw9InJlZCIvPjwvc3ZnPg==");
     assert.equal(inlineSvgRendered, true, "self-contained SVG data images remain available to the page");
     assert.equal(inlineSvgImageRequestObserved, true, "the browser transport guard sees the inline SVG image request");
 
@@ -325,3 +325,4 @@ try {
 }
 
 console.log("PASS  QA GET/SSR write gates, authenticated control requests, transport-origin guard, and persisted run-bound focus ownership");
+
