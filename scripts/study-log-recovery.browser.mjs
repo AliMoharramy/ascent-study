@@ -176,9 +176,16 @@ try {
   const studiedOn = await page.evaluate(() => document.querySelector('input[type="date"]')?.value ?? "");
   await page.locator('input[placeholder="e.g. Breadth-first search"]').fill(topic);
   console.log("PASS Study Log recovery topic field filled.");
-  await page.locator("textarea").fill(sourceText);
-  console.log("PASS Study Log recovery notes field filled.");
-  await page.locator('input[type="checkbox"]').click();
+  await page.locator("form textarea").fill(sourceText);
+  await page.waitForFunction((expected) => {
+    const notes = document.querySelector("form textarea");
+    const renderedCount = notes?.nextElementSibling?.textContent?.split("/")[0]?.trim().replaceAll(",", "");
+    return notes instanceof HTMLTextAreaElement &&
+      notes.value === expected &&
+      renderedCount === String(expected.length);
+  }, {}, sourceText);
+  console.log("PASS Study Log recovery notes field filled and rendered.");
+  await page.locator('form input[type="checkbox"]').click();
   console.log("PASS Study Log recovery consent selected.");
   try {
     await page.waitForFunction(() => {
@@ -189,8 +196,8 @@ try {
     const diagnostics = await page.evaluate(() => {
       const state = window.__studyLogRecoveryTest;
       const topicInput = document.querySelector('input[placeholder="e.g. Breadth-first search"]');
-      const notesInput = document.querySelector("textarea");
-      const consent = document.querySelector('input[type="checkbox"]');
+      const notesInput = document.querySelector("form textarea");
+      const consent = document.querySelector('form input[type="checkbox"]');
       const save = document.querySelector("form button");
       const recoveryPending = [...document.querySelectorAll('[role="status"]')].some((node) =>
         node.textContent?.includes("Checking for an unconfirmed study-log request before enabling submission."),
