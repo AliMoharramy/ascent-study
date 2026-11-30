@@ -475,6 +475,9 @@ export async function withQaRun(options, callback) {
           }
           const method = request.method().toUpperCase();
           const pathname = `${url.pathname}${url.search}`;
+          if (process.env.QA_LOG_GATE_DENIALS === "true" && url.pathname === "/today") {
+            console.log(`[qa-isolation] browser request: method=${method} target=${url.pathname} queryLength=${url.search.length}`);
+          }
           const issuedAt = Date.now();
           const nonce = randomBytes(24).toString("hex");
           if (!expectedAppProcessNonce) throw new Error("QA application process was not attested.");

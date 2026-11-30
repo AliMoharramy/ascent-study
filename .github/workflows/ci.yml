@@ -131,6 +131,7 @@ jobs:
           export QA_NORMAL_APP_BASE_URL=http://127.0.0.1:3000
           export QA_DATABASE_URL=postgresql://ascent:ci-only@127.0.0.1:55432/ascent
           export QA_PASSWORD QA_RUN_ID QA_EXPECTED_ENVIRONMENT_ID QA_APP_INSTANCE_ID QA_ATTESTATION_KEY QA_USERNAME
+          export QA_LOG_GATE_DENIALS=true
           export CHROME_PATH=/usr/bin/google-chrome
           run_qa() {
             export QA_RUN_ID="$(cat /proc/sys/kernel/random/uuid)"

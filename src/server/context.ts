@@ -24,7 +24,9 @@ export const requireUser = cache(async function requireUser() {
   if (qaProofError) {
     if (process.env.QA_LOG_GATE_DENIALS === "true") {
       const target = new URL(request.url);
-      console.warn(`[qa-isolation] SSR gate denial: ${qaProofError.status} proof=${qaRequestProofFailureCode(request) ?? "other"} method=${request.method} target=${target.pathname} queryLength=${target.search.length} runHeader=${requestHeaders.has("x-ascent-qa-run-id")} targetHeader=${requestHeaders.has("x-ascent-request-target")} methodHeader=${requestHeaders.has("x-ascent-request-method")}`);
+      const proof = requestHeaders.get("x-ascent-qa-client-proof") ?? "";
+      const proofFormat = /^[0-9a-f]{64}$/i.test(proof) ? "valid" : "invalid";
+      console.warn(`[qa-isolation] SSR gate denial: ${qaProofError.status} proof=${qaRequestProofFailureCode(request) ?? "other"} method=${request.method} target=${target.pathname} queryLength=${target.search.length} runHeader=${requestHeaders.has("x-ascent-qa-run-id")} targetHeader=${requestHeaders.has("x-ascent-request-target")} methodHeader=${requestHeaders.has("x-ascent-request-method")} proofFormat=${proofFormat}`);
     }
     notFound();
   }
