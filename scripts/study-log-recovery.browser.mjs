@@ -371,6 +371,7 @@ try {
     }).catch(() => null);
     throw new Error("Study Log reload did not start delayed reconciliation: " + JSON.stringify(diagnostics), { cause });
   }
+  console.log("PASS Study Log reload began delayed reconciliation.");
   await page.locator('input[placeholder="e.g. Breadth-first search"]').fill(topic);
   await page.locator("textarea").fill(sourceText);
   await page.locator('input[type="date"]').fill(studiedOn);
@@ -390,10 +391,12 @@ try {
   ) {
     throw new Error("Submitting while reload reconciliation was delayed created a second logical study log");
   }
+  console.log("PASS Study Log resubmission reused the original request identity.");
 
   await page.waitForFunction(() => window.__studyLogRecoveryTest?.reconciliationDelayCompleted, {
     timeout: 30_000,
   });
+  console.log("PASS Study Log delayed reconciliation completed.");
   await page.waitForFunction(
     (expectedSource) => {
       const details = [...document.querySelectorAll("pre")].some(
@@ -404,6 +407,7 @@ try {
     { timeout: 30_000 },
     sourceText,
   );
+  console.log("PASS Study Log recovery marker cleared and committed notes rendered.");
 
   const retryTextarea = page.locator('section[aria-labelledby="history-heading"] textarea');
   await retryTextarea.fill(sourceText);
@@ -414,6 +418,7 @@ try {
       window.__studyLogRecoveryTest?.retryPostAttempted && window.__studyLogRecoveryTest.retryDetailStatus,
     { timeout: 30_000 },
   );
+  console.log("PASS Study Log ambiguous retry outcome and detail reconciliation rendered.");
   const ambiguousRetry = await page.evaluate(() => ({
     state: window.__studyLogRecoveryTest,
     recovery: sessionStorage.getItem("study-log.recovery.v1"),
@@ -441,6 +446,7 @@ try {
       ),
     { timeout: 30_000 },
   );
+  console.log("PASS Study Log retry action restored after the second reload.");
   const restoredRetryId = await page.evaluate(() => {
     const state = window.__studyLogRecoveryTest;
     const markers = JSON.parse(sessionStorage.getItem("study-log.recovery.v1") ?? "[]");
