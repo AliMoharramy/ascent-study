@@ -71,11 +71,11 @@ function attestationMessage(payload: Record<string, unknown>): string {
     payload.databaseOid, payload.challenge, payload.runId, payload.instanceId, payload.processNonce, String(payload.issuedAt)].join("\n");
 }
 
-export function verifyQaRequestProof(req: Request, pathname = new URL(req.url).pathname + new URL(req.url).search): boolean {
+function requestProofFailureCode(req: Request, pathname: string): string | null {
   const secret = key();
   const environmentId = process.env.QA_EXPECTED_ENVIRONMENT_ID?.toLowerCase() ?? "";
   const instanceId = process.env.QA_APP_INSTANCE_ID?.toLowerCase() ?? "";
-  if (!secret || !UUID.test(environmentId) || !UUID.test(instanceId)) return false;
+  if (!secret || !UUID.test(environmentId) || !UUID.test(instanceId)) return "configuration";
   const headers = req.headers;
   const runId = headers.get("x-ascent-qa-run-id") ?? "";
   const sentEnvironmentId = headers.get("x-ascent-qa-environment-id") ?? "";
@@ -85,17 +85,35 @@ export function verifyQaRequestProof(req: Request, pathname = new URL(req.url).p
   const nonce = headers.get("x-ascent-qa-nonce") ?? "";
   const proof = headers.get("x-ascent-qa-client-proof");
   const timestamp = Number(issuedAt);
-  if (!UUID.test(runId) || sentEnvironmentId !== environmentId || sentInstanceId !== instanceId ||
-      sentProcessNonce !== APP_PROCESS_NONCE || !Number.isSafeInteger(timestamp) ||
-      Math.abs(Date.now() - timestamp) > MAX_AGE_MS || !/^[0-9a-f]{48}$/i.test(nonce)) return false;
+  if (!UUID.test(runId)) return "run_id";
+  if (sentEnvironmentId !== environmentId) return "environment";
+  if (sentInstanceId !== instanceId) return "app_instance";
+  if (sentProcessNonce !== APP_PROCESS_NONCE) return "process_nonce";
+  if (!Number.isSafeInteger(timestamp)) return "issued_at";
+  if (Math.abs(Date.now() - timestamp) > MAX_AGE_MS) return "expired";
+  if (!/^[0-9a-f]{48}$/i.test(nonce)) return "nonce";
   const expected = signature(["request", req.method.toUpperCase(), pathname, runId, environmentId, instanceId,
     sentProcessNonce, String(timestamp), nonce].join("\n"), secret);
-  if (!secureHexEqual(proof, expected)) return false;
+  if (!secureHexEqual(proof, expected)) return "signature";
   const now = Date.now();
   for (const [used, expiresAt] of consumedRequestNonces) if (expiresAt < now) consumedRequestNonces.delete(used);
   const replayKey = `${instanceId}:${runId}:${nonce}`;
-  if (consumedRequestNonces.has(replayKey)) return false;
-  if (consumedRequestNonces.size >= 4096) return false;
+  if (consumedRequestNonces.has(replayKey)) return "replay";
+  if (consumedRequestNonces.size >= 4096) return "cache_full";
+  return null;
+}
+
+export function qaRequestProofFailureCode(req: Request, pathname = new URL(req.url).pathname + new URL(req.url).search): string | null {
+  return requestProofFailureCode(req, pathname);
+}
+
+export function verifyQaRequestProof(req: Request, pathname = new URL(req.url).pathname + new URL(req.url).search): boolean {
+  if (requestProofFailureCode(req, pathname)) return false;
+  const instanceId = req.headers.get("x-ascent-qa-app-instance-id")!;
+  const runId = req.headers.get("x-ascent-qa-run-id")!;
+  const timestamp = Number(req.headers.get("x-ascent-qa-issued-at"));
+  const nonce = req.headers.get("x-ascent-qa-nonce")!;
+  const replayKey = `${instanceId}:${runId}:${nonce}`;
   consumedRequestNonces.set(replayKey, timestamp + MAX_AGE_MS);
   return true;
 }

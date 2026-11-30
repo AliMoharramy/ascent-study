@@ -5,7 +5,7 @@ import { getDb } from "@/db/client";
 import { gameDay } from "@/lib/time";
 import { currentSession } from "./http";
 import { currentConfig, ensureDefaultConfig } from "./config";
-import { enforceQaRequestProof } from "./qaIsolation";
+import { enforceQaRequestProof, qaRequestProofFailureCode } from "./qaIsolation";
 
 /**
  * For server components: the signed-in user (redirects to /login otherwise) plus shared context.
@@ -22,7 +22,7 @@ export const requireUser = cache(async function requireUser() {
   const qaProofError = await enforceQaRequestProof(request, db, { id: session.user.id, username: session.user.username });
   if (qaProofError) {
     if (process.env.QA_LOG_GATE_DENIALS === "true") {
-      console.warn(`[qa-isolation] SSR gate denial: ${qaProofError.status} ${qaProofError.message}`);
+      console.warn(`[qa-isolation] SSR gate denial: ${qaProofError.status} proof=${qaRequestProofFailureCode(request) ?? "other"}`);
     }
     notFound();
   }

@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/db/client";
-import { enforceQaRequestProof, qaIsolationActive, scopeQaClientRequestId, verifyQaRequestProof } from "./qaIsolation";
+import { enforceQaRequestProof, qaIsolationActive, qaRequestProofFailureCode, scopeQaClientRequestId, verifyQaRequestProof } from "./qaIsolation";
 
 const key = "server-side-qa-isolation-key-with-at-least-32-bytes";
 const environmentId = "7a4d1977-5aef-4f6a-90bb-8ad06b59d1a2";
@@ -82,6 +82,7 @@ describe("QA request verification", () => {
   it("accepts one fresh proof for the exact HTTP method and full path, then rejects replay", () => {
     qaEnv();
     const req = request({ method: "GET", pathname: "/api/quests?day=2026-11-30" });
+    expect(qaRequestProofFailureCode(new Request("http://127.0.0.1:3198/api/quests?day=2026-12-01", req))).toBe("signature");
     expect(verifyQaRequestProof(req)).toBe(true);
     expect(verifyQaRequestProof(req)).toBe(false);
 
