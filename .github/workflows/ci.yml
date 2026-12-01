@@ -10,8 +10,8 @@ permissions:
 
 # A newer push to the same PR/branch supersedes the previous run (never cancels runs on main).
 concurrency:
-  group: ci-\${{ github.ref }}
-  cancel-in-progress: \${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -92,9 +92,9 @@ jobs:
       - name: Run isolated Today V2 browser regression and HTTP smoke
         env:
           QA_USERNAME: qa-ci-smoke
-          VISUAL_EVIDENCE_DIR: \${{ runner.temp }}/visual-regression-evidence
-          VISUAL_BASE_SHA: \${{ github.event.pull_request.base.sha || github.sha }}
-          VISUAL_HEAD_SHA: \${{ github.sha }}
+          VISUAL_EVIDENCE_DIR: ${{ runner.temp }}/visual-regression-evidence
+          VISUAL_BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          VISUAL_HEAD_SHA: ${{ github.sha }}
           VISUAL_BASELINE_SHA: 852e7980773aa9817dd14aa9af54aae4f635388c
         run: |
           set -euo pipefail
@@ -152,8 +152,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: visual-regression-evidence-\${{ github.run_id }}-\${{ github.run_attempt }}
-          path: \${{ runner.temp }}/visual-regression-evidence/
+          name: visual-regression-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/visual-regression-evidence/
           if-no-files-found: warn
           retention-days: 14
           compression-level: 0
