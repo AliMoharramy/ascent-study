@@ -165,11 +165,11 @@ jobs:
       VISUAL_PR_URL: http://127.0.0.1:3102
       VISUAL_QA_URL: http://127.0.0.1:3103
       VISUAL_FIXTURE_ID: demo-seed-mulberry32-1405
-      VISUAL_DEMO_USERNAME: demo
+      VISUAL_DEMO_USERNAME: qa-visual
       VISUAL_DEMO_PASSWORD: demo-password-123
-      VISUAL_ACCOUNT_USERNAME: demo
+      VISUAL_ACCOUNT_USERNAME: qa-visual
       VISUAL_ACCOUNT_PASSWORD: demo-password-123
-      QA_USERNAME: demo
+      QA_USERNAME: qa-visual
       QA_PASSWORD: demo-password-123
       TZ: Asia/Tehran
       LANG: en_US.UTF-8
