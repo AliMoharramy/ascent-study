@@ -286,7 +286,6 @@ jobs:
           docker run -d --name visual-pr-qa-app --network visual-pr-net -p 127.0.0.1:3103:3000 \
             -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent \
             -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
-            -e VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW" -e NODE_OPTIONS=--require=/tmp/visual-clock.cjs \
             -e QA_ISOLATION_ENABLED=true -e QA_EXPECTED_ENVIRONMENT_ID="$QA_EXPECTED_ENVIRONMENT_ID" \
             -e QA_APP_INSTANCE_ID="$QA_APP_INSTANCE_ID" -e QA_ATTESTATION_KEY="$QA_ATTESTATION_KEY" \
             -e QA_USERNAME="$QA_USERNAME" -e QA_LOG_GATE_DENIALS=true \
