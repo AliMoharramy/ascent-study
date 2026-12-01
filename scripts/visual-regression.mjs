@@ -21,7 +21,14 @@ const THEMES = ["night", "cream"];
 const DIR = path.join("tests", "visual");
 const MAX_DIFF_RATIO = 0.005; // 0.5 percent of pixels, preserving the existing tolerance.
 const EVIDENCE_DIR = process.env.VISUAL_EVIDENCE_DIR ? path.resolve(process.env.VISUAL_EVIDENCE_DIR) : null;
-const BASELINE_COMMIT = execFileSync("git", ["log", "-1", "--format=%H", "--", "tests/visual"], { encoding: "utf8" }).trim();
+function latestBaselineCommit() {
+  try {
+    return execFileSync("git", ["log", "-1", "--format=%H", "--", "tests/visual"], { encoding: "utf8" }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+const BASELINE_COMMIT = latestBaselineCommit();
 
 function currentBlob(name) {
   try {
@@ -69,6 +76,7 @@ const manifest = {
 
 let terminalError = null;
 try {
+  if (EVIDENCE_DIR && !/^[0-9a-f]{40}$/i.test(BASELINE_COMMIT ?? "")) throw new Error("Could not derive the committed visual baseline source from Git history.");
   await withQaRun({ env: invocation.env }, async (qaRun) => {
     const login = await qaRun.login();
     await ensureTemporaryOnboarding(qaRun);
