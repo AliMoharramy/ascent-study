@@ -10,8 +10,8 @@ permissions:
 
 # A newer push to the same PR/branch supersedes the previous run (never cancels runs on main).
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-\${{ github.ref }}
+  cancel-in-progress: \${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -92,6 +92,10 @@ jobs:
       - name: Run isolated Today V2 browser regression and HTTP smoke
         env:
           QA_USERNAME: qa-ci-smoke
+          VISUAL_EVIDENCE_DIR: \${{ runner.temp }}/visual-regression-evidence
+          VISUAL_BASE_SHA: \${{ github.event.pull_request.base.sha || github.sha }}
+          VISUAL_HEAD_SHA: \${{ github.sha }}
+          VISUAL_BASELINE_SHA: 852e7980773aa9817dd14aa9af54aae4f635388c
         run: |
           set -euo pipefail
           trap 'status=$?; if [ "$status" -ne 0 ]; then docker logs ascent-qa 2>&1 | grep -F "[qa-isolation] SSR gate denial" | tail -20 || true; fi; exit "$status"' EXIT
@@ -144,6 +148,15 @@ jobs:
           run_qa node scripts/screenshots.mjs --out "$RUNNER_TEMP/ascent-screenshots"
           run_qa node scripts/today-v2-screenshots.mjs --out "$RUNNER_TEMP/today-v2-screenshots" --tag after
           run_qa node scripts/visual-regression.mjs
+      - name: Upload visual comparison evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-regression-evidence-\${{ github.run_id }}-\${{ github.run_attempt }}
+          path: \${{ runner.temp }}/visual-regression-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 0
       - name: Stop isolated smoke containers
         if: always()
         run: docker rm -f ascent ascent-qa ascent-pg || true

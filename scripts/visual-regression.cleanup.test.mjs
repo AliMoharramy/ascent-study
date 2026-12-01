@@ -179,6 +179,11 @@ class Page {
   async setViewport() {}
   async setCookie() {}
   async evaluateOnNewDocument() {}
+  async setExtraHTTPHeaders() {}
+  async emulateTimezone() {}
+  target() { return { async createCDPSession() { return { async send() {} }; } }; }
+  async evaluate() {}
+  async waitForFunction() {}
   async goto() {}
   async screenshot() {
     return fs.readFileSync(path.join(process.cwd(), "tests", "visual", "night-today.png"));
@@ -187,7 +192,7 @@ class Page {
 
 export default {
   async launch() {
-    return { async newPage() { return new Page(); }, async close() {} };
+    return { async newPage() { return new Page(); }, async version() { return "Chrome/131.0.6778.204"; }, async close() {} };
   },
 };
 `;
