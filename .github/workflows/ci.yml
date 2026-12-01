@@ -267,16 +267,30 @@ jobs:
             -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
             -e VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW" -e NODE_OPTIONS=--require=/tmp/visual-clock.cjs \
             -v "$GITHUB_WORKSPACE/pr/scripts/visual-clock.cjs:/tmp/visual-clock.cjs:ro" visual-pr:app
-          for attempt in $(seq 1 60); do
-            curl -fsS "$VISUAL_MAIN_URL/healthz" && break
-            sleep 2
-          done
-          for attempt in $(seq 1 60); do
-            curl -fsS "$VISUAL_PR_URL/healthz" && break
-            sleep 2
-          done
-          curl -fsS "$VISUAL_MAIN_URL/healthz"
-          curl -fsS "$VISUAL_PR_URL/healthz"
+          mkdir -p "$VISUAL_EVIDENCE_DIR/diagnostics"
+          wait_for_app() {
+            local name="$1"
+            local base_url="$2"
+            for attempt in $(seq 1 60); do
+              if curl --silent --fail --output /dev/null "$base_url/healthz"; then
+                echo "$name is healthy"
+                return 0
+              fi
+              sleep 2
+            done
+            {
+              echo "Startup failure for $name at $base_url/healthz"
+              docker inspect --format='{{json .State}}' "$name" 2>&1 || true
+              docker logs "$name" 2>&1 | sed -e 's/visual-only-not-prod/[redacted]/g' -e 's/demo-password-123/[redacted]/g' || true
+            } > "$VISUAL_EVIDENCE_DIR/diagnostics/$name.log"
+            printf '{"schemaVersion":1,"comparedCommits":{"approvedBase":"%s","prHead":"%s","baselineSource":"852e7980773aa9817dd14aa9af54aae4f635388c"},"fixture":{"id":"demo-seed-mulberry32-1405","sha256":"%s","fixedNow":"%s"},"capture":{"status":"app-startup-failed","os":"%s","node":"%s","chromePath":"pinned Chromium"}}\n' \
+              "$VISUAL_BASE_SHA" "$VISUAL_HEAD_SHA" "$VISUAL_FIXTURE_SHA256" "$VISUAL_FIXED_NOW" "$RUNNER_OS" "$(node --version)" \
+              > "$VISUAL_EVIDENCE_DIR/manifest.json"
+            echo "::error::$name did not become healthy; startup diagnostics were written to the visual evidence artifact."
+            return 1
+          }
+          wait_for_app visual-main-app "$VISUAL_MAIN_URL"
+          wait_for_app visual-pr-app "$VISUAL_PR_URL"
           cd pr
           CHROME_PATH="$CHROME_PATH" node scripts/visual-revision-evidence.mjs
       - name: Upload visual evidence even after capture failure
