@@ -286,14 +286,10 @@ jobs:
           docker run -d --name visual-pr-qa-app --network visual-pr-net -p 127.0.0.1:3103:3000 \
             -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent \
             -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
-            -e VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW" \
-            -e VISUAL_CLOCK_ACTIVATE_FILE=/tmp/visual-clock.activate \
-            -e VISUAL_CLOCK_READY_FILE=/tmp/visual-clock.ready \
-            -e NODE_OPTIONS=--require=/tmp/visual-clock.cjs \
             -e QA_ISOLATION_ENABLED=true -e QA_EXPECTED_ENVIRONMENT_ID="$QA_EXPECTED_ENVIRONMENT_ID" \
             -e QA_APP_INSTANCE_ID="$QA_APP_INSTANCE_ID" -e QA_ATTESTATION_KEY="$QA_ATTESTATION_KEY" \
             -e QA_USERNAME="$QA_USERNAME" -e QA_LOG_GATE_DENIALS=true \
-            -v "$GITHUB_WORKSPACE/pr/scripts/visual-clock.cjs:/tmp/visual-clock.cjs:ro" visual-pr:tools node_modules/.bin/next dev -p 3000 -H 0.0.0.0
+            visual-pr:tools node_modules/.bin/next dev -p 3000 -H 0.0.0.0
 
           wait_for_app() {
             local name="$1"
@@ -315,12 +311,7 @@ jobs:
           wait_for_app visual-pr-app "$VISUAL_PR_URL"
           wait_for_app visual-pr-qa-app "$VISUAL_QA_URL"
 
-          docker exec visual-pr-qa-app touch /tmp/visual-clock.activate
-          for attempt in $(seq 1 100); do
-            if docker exec visual-pr-qa-app test -f /tmp/visual-clock.ready; then break; fi
-            sleep 0.1
-          done
-          docker exec visual-pr-qa-app test -f /tmp/visual-clock.ready
+
       - name: Capture current base and PR under identical browser conditions
         id: paired_visual
         env:
@@ -332,7 +323,6 @@ jobs:
         if: always() && steps.visual_apps.outcome == 'success'
         working-directory: pr
         env:
-          NODE_OPTIONS: --require=${{ github.workspace }}/pr/scripts/visual-clock.cjs
           QA_APP_BASE_URL: http://127.0.0.1:3103
           QA_DATABASE_URL: postgresql://visual:visual-only-not-prod@127.0.0.1:55437/ascent
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
