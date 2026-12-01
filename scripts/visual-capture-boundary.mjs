@@ -47,6 +47,13 @@ function defaultDocker() {
     inspectContainer(name) { return parseInspect(run(["inspect", "--type=container", name]), `container ${name}`); },
     inspectImage(id) { return parseInspect(run(["image", "inspect", id]), "application image"); },
     inspectNetwork(name) { return parseInspect(run(["network", "inspect", name]), `network ${name}`); },
+    queryAppMounts(id) {
+      const output = run(["exec", id, "cat", "/proc/mounts"]);
+      return output.split(/\r?\n/).filter(Boolean).map((line) => {
+        const fields = line.trim().split(/\s+/);
+        return { destination: fields[1], type: fields[2], options: fields[3] ?? "" };
+      });
+    },
     queryMarker(id) {
       const query = `SELECT concat_ws('|', m.environment_id::text, m.owner_user_id::text, lower(m.qa_username), m.system_identifier::text, m.database_oid::text, public.qa_system_identifier()::text, (SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database()), lower(u.username), (SELECT count(*)::text FROM public.qa_environment_markers)) FROM public.qa_environment_markers m JOIN public.users u ON u.id::text=m.owner_user_id::text AND u.username=m.qa_username WHERE m.singleton=true`;
       const output = run(["exec", id, "psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-U", "visual", "-d", "ascent", "-c", query]).trim();
@@ -68,7 +75,7 @@ function envMap(container) {
   }));
 }
 
-function assertRunningContainer(container, name, runId, role, { ephemeralDatabaseStorage = false, ephemeralAppStorage = false } = {}) {
+function assertRunningContainer(container, name, runId, role, { ephemeralDatabaseStorage = false, ephemeralAppMounts = null } = {}) {
   if (container.Name !== `/${name}` || container.State?.Running !== true) reject(`${name} is not the expected running container`);
   const labels = container.Config?.Labels ?? {};
   if (labels["ascent.qa.run"] !== runId || labels["ascent.qa.role"] !== role) reject(`${name} is not owned by this disposable run`);
@@ -77,13 +84,22 @@ function assertRunningContainer(container, name, runId, role, { ephemeralDatabas
     const dataPath = "/var/lib/postgresql/data";
     if (mounts.length !== 1 || mounts[0]?.Type !== "tmpfs" || mounts[0]?.Destination !== dataPath || mounts[0]?.RW !== true ||
         !container.HostConfig?.Tmpfs?.[dataPath]) reject(`${name} is not using isolated ephemeral PostgreSQL storage`);
-  } else if (ephemeralAppStorage) {
+  } else if (ephemeralAppMounts) {
     const dataPath = "/data";
     const dataMounts = mounts.filter((mount) => mount?.Destination === dataPath);
-    if (dataMounts.length !== 1) reject(name + " is not using isolated ephemeral app storage: expected one /data mount, found " + dataMounts.length);
-    if (dataMounts[0]?.Type !== "tmpfs") reject(name + " is not using isolated ephemeral app storage: /data mount type is " + (dataMounts[0]?.Type ?? "unknown"));
-    if (dataMounts[0]?.RW !== true) reject(name + " is not using isolated ephemeral app storage: /data tmpfs is not writable");
+    if (dataMounts.length > 1) reject(name + " is not using isolated ephemeral app storage: duplicate /data mounts are present");
+    if (dataMounts.length === 1 && (dataMounts[0]?.Type !== "tmpfs" || dataMounts[0]?.RW !== true)) {
+      reject(name + " is not using isolated ephemeral app storage: Docker reports a non-tmpfs /data mount");
+    }
     if (!container.HostConfig?.Tmpfs?.[dataPath]) reject(name + " is not using isolated ephemeral app storage: Docker tmpfs configuration is missing");
+    const runtimeDataMounts = ephemeralAppMounts.filter((mount) => mount?.destination === dataPath);
+    if (runtimeDataMounts.length !== 1 || runtimeDataMounts[0]?.type !== "tmpfs") {
+      reject(name + " is not using isolated ephemeral app storage: runtime /data mount is missing or not tmpfs");
+    }
+    const runtimeOptions = new Set((runtimeDataMounts[0].options ?? "").split(","));
+    if (!["rw", "noexec", "nosuid", "nodev"].every((option) => runtimeOptions.has(option))) {
+      reject(name + " is not using isolated ephemeral app storage: runtime /data tmpfs options are incomplete");
+    }
     if (mounts.some((mount) => mount?.Destination !== dataPath && mount?.RW === true)) {
       reject(name + " is not using isolated ephemeral app storage: another writable mount is present");
     }
@@ -132,7 +148,7 @@ function inspectService(docker, { role, url, revision, environmentId, instanceId
   const app = docker.inspectContainer(definition.app);
   const database = docker.inspectContainer(definition.database);
   const network = docker.inspectNetwork(definition.network);
-  assertRunningContainer(app, definition.app, runId, `app-${definition.labelRole}`, { ephemeralAppStorage: true });
+  assertRunningContainer(app, definition.app, runId, `app-${definition.labelRole}`, { ephemeralAppMounts: docker.queryAppMounts(app.Id) });
   assertRunningContainer(database, definition.database, runId, `database-${definition.labelRole}`, { ephemeralDatabaseStorage: true });
   if (network.Name !== definition.network || network.Internal !== true || network.Labels?.["ascent.qa.run"] !== runId ||
       network.Labels?.["ascent.qa.role"] !== `network-${definition.labelRole}`) reject(`${definition.network} is not an internal run-owned network`);
