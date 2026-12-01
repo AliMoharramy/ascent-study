@@ -175,7 +175,6 @@ jobs:
       VISUAL_PR_URL: http://127.0.0.1:3102
       VISUAL_ACCOUNT_USERNAME: demo
       VISUAL_ACCOUNT_PASSWORD: demo-password-123
-      VISUAL_EVIDENCE_DIR: ${{ runner.temp }}/visual-baseline-reconciliation
       TZ: Asia/Tehran
     steps:
       - name: Check out the exact PR revision
@@ -255,6 +254,7 @@ jobs:
       - name: Capture main and PR twice under identical browser conditions
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          VISUAL_EVIDENCE_DIR: ${{ runner.temp }}/visual-baseline-reconciliation
         run: |
           set -euo pipefail
           docker run -d --name visual-main-app --network visual-main-net -p 127.0.0.1:3101:3000 \
