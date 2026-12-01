@@ -35,7 +35,7 @@ function container(name, role, runId, networkName, networkId, env, ip, storageMo
     Image: `image-${name}`,
     State: { Running: true },
     Config: { Labels: { "ascent.qa.run": runId, "ascent.qa.role": role }, Env: env, Image: role.startsWith("database") ? "postgres:17-alpine" : "app:test" },
-    Mounts: storagePath && !(isRuntimeApp && storageMountType === "tmpfs") ? [{ Type: storageMountType, Destination: storagePath, RW: true }] : [],
+    Mounts: storagePath && storageMountType !== "tmpfs" ? [{ Type: storageMountType, Destination: storagePath, RW: true }] : [],
     HostConfig: storagePath && storageMountType === "tmpfs" ? {
       Tmpfs: { [storagePath]: isDatabase ? "rw,noexec,nosuid,nodev,size=1073741824" : "rw,noexec,nosuid,nodev,size=16777216" },
     } : {},
@@ -43,7 +43,7 @@ function container(name, role, runId, networkName, networkId, env, ip, storageMo
   };
 }
 
-function mockDocker({ mainIp = "172.24.0.2", prIp = "172.25.0.2", mainMarker = {}, prMarker = {}, prNetworkInternal = true, prDatabaseMountType = "tmpfs", mainAppMountType = "tmpfs", prAppMountType = "tmpfs", mainAppRuntimeMountType = "tmpfs", prAppRuntimeMountType = "tmpfs" } = {}) {
+function mockDocker({ mainIp = "172.24.0.2", prIp = "172.25.0.2", mainMarker = {}, prMarker = {}, prNetworkInternal = true, prDatabaseMountType = "tmpfs", mainAppMountType = "tmpfs", prAppMountType = "tmpfs", mainAppRuntimeMountType = null, prAppRuntimeMountType = null, mainDatabaseRuntimeMountType = null, prDatabaseRuntimeMountType = null } = {}) {
   const names = ["visual-main-app", "visual-main-db", "visual-pr-app", "visual-pr-db", "visual-pr-qa-app"];
   const byName = new Map();
   const common = (environmentId, instanceId) => [
@@ -82,13 +82,17 @@ function mockDocker({ mainIp = "172.24.0.2", prIp = "172.25.0.2", mainMarker = {
       return { Id: id, Config: { Labels: { "org.opencontainers.image.revision": revision } } };
     },
     inspectNetwork(name) { if (!networks.has(name)) throw new Error("missing network"); return networks.get(name); },
-    queryAppMounts(id) {
+    queryMounts(id) {
       const entry = [...byName.entries()].find(([, candidate]) => candidate.Id === id);
-      if (!entry) throw new Error("missing app container");
-      const [name, app] = entry;
-      const override = name === "visual-main-app" ? mainAppRuntimeMountType : prAppRuntimeMountType;
-      const type = override ?? (app.HostConfig?.Tmpfs?.["/data"] ? "tmpfs" : app.Mounts?.find((mount) => mount.Destination === "/data")?.Type);
-      return type ? [{ destination: "/data", type, options: type === "tmpfs" ? "rw,noexec,nosuid,nodev,relatime,size=16384k" : "rw,relatime" }] : [];
+      if (!entry) throw new Error("missing container");
+      const [name, item] = entry;
+      const isDatabase = name.endsWith("-db");
+      const destination = isDatabase ? "/var/lib/postgresql/data" : "/data";
+      const override = name === "visual-main-app" ? mainAppRuntimeMountType : name === "visual-pr-app" ? prAppRuntimeMountType :
+        name === "visual-main-db" ? mainDatabaseRuntimeMountType : prDatabaseRuntimeMountType;
+      const type = override ?? (item.HostConfig?.Tmpfs?.[destination] ? "tmpfs" : item.Mounts?.find((mount) => mount.Destination === destination)?.Type);
+      const options = isDatabase ? "rw,noexec,nosuid,nodev,relatime,size=1048576k" : "rw,noexec,nosuid,nodev,relatime,size=16384k";
+      return type ? [{ destination, type, options: type === "tmpfs" ? options : "rw,relatime" }] : [];
     },
     queryMarker(id) { return markers[id]; },
   };
@@ -170,11 +174,15 @@ describe("disposable visual capture boundary", () => {
     ["main", mockDocker({ mainAppMountType: "volume" })],
     ["PR", mockDocker({ prAppMountType: "volume" })],
   ])("rejects persistent writable %s app storage", (_role, docker) => {
-    expect(() => verifyDisposableVisualCaptureBoundary(validInput(), docker)).toThrow(/isolated ephemeral app storage/);
+    expect(() => verifyDisposableVisualCaptureBoundary(validInput(), docker)).toThrow(/non-tmpfs mount at \/data/);
   });
 
   it("rejects runtime app storage that is not actually a tmpfs mount", () => {
-    expect(() => verifyDisposableVisualCaptureBoundary(validInput(), mockDocker({ prAppRuntimeMountType: "volume" }))).toThrow(/runtime \/data mount is missing or not tmpfs/);
+    expect(() => verifyDisposableVisualCaptureBoundary(validInput(), mockDocker({ prAppRuntimeMountType: "volume" }))).toThrow(/runtime mount at \/data is missing or not tmpfs/);
+  });
+
+  it("rejects database storage that is not actually a tmpfs mount", () => {
+    expect(() => verifyDisposableVisualCaptureBoundary(validInput(), mockDocker({ prDatabaseRuntimeMountType: "volume" }))).toThrow(/runtime mount at \/var\/lib\/postgresql\/data is missing or not tmpfs/);
   });
 
   it.each([
