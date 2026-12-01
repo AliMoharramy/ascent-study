@@ -182,10 +182,8 @@ class Page {
   async setExtraHTTPHeaders() {}
   async emulateTimezone() {}
   target() { return { async createCDPSession() { return { async send() {} }; } }; }
-  metadataReturned = false;
-  async evaluate() {
-    if (this.metadataReturned) return undefined;
-    this.metadataReturned = true;
+  async evaluate(fn) {
+    if (!String(fn).includes("document.fonts.ready")) return undefined;
     return {
       fonts: [],
       locale: "en-US",

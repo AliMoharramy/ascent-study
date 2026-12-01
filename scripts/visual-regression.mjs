@@ -23,7 +23,7 @@ const MAX_DIFF_RATIO = 0.005; // 0.5 percent of pixels, preserving the existing 
 const EVIDENCE_DIR = process.env.VISUAL_EVIDENCE_DIR ? path.resolve(process.env.VISUAL_EVIDENCE_DIR) : null;
 function latestBaselineCommit() {
   try {
-    return execFileSync("git", ["log", "-1", "--format=%H", "--", "tests/visual"], { encoding: "utf8" }).trim() || null;
+    return execFileSync("git", ["log", "-1", "--format=%H", "--", "tests/visual"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
   } catch {
     return null;
   }
@@ -32,7 +32,7 @@ const BASELINE_COMMIT = latestBaselineCommit();
 
 function currentBlob(name) {
   try {
-    return execFileSync("git", ["rev-parse", "HEAD:" + path.posix.join("tests/visual", name)], { encoding: "utf8" }).trim();
+    return execFileSync("git", ["rev-parse", "HEAD:" + path.posix.join("tests/visual", name)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return null;
   }
