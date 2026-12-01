@@ -24,7 +24,10 @@ const USERNAME = "qa-visual";
 const BASE_SHA = "a".repeat(40);
 const HEAD_SHA = "b".repeat(40);
 
-function container(name, role, runId, networkName, networkId, env, ip, databaseMountType = "tmpfs") {
+function container(name, role, runId, networkName, networkId, env, ip, storageMountType = "tmpfs") {
+  const isDatabase = role.startsWith("database");
+  const isRuntimeApp = role === "app-main" || role === "app-pr";
+  const storagePath = isDatabase ? "/var/lib/postgresql/data" : isRuntimeApp ? "/data" : null;
   const id = `id-${name}`;
   return {
     Id: id,
@@ -32,13 +35,15 @@ function container(name, role, runId, networkName, networkId, env, ip, databaseM
     Image: `image-${name}`,
     State: { Running: true },
     Config: { Labels: { "ascent.qa.run": runId, "ascent.qa.role": role }, Env: env, Image: role.startsWith("database") ? "postgres:17-alpine" : "app:test" },
-    Mounts: role.startsWith("database") ? [{ Type: databaseMountType, Destination: "/var/lib/postgresql/data", RW: true }] : [],
-    HostConfig: role.startsWith("database") ? { Tmpfs: { "/var/lib/postgresql/data": "rw,noexec,nosuid,nodev,size=1073741824" } } : {},
+    Mounts: storagePath ? [{ Type: storageMountType, Destination: storagePath, RW: true }] : [],
+    HostConfig: storagePath && storageMountType === "tmpfs" ? {
+      Tmpfs: { [storagePath]: isDatabase ? "rw,noexec,nosuid,nodev,size=1073741824" : "rw,noexec,nosuid,nodev,size=16777216" },
+    } : {},
     NetworkSettings: { Networks: { [networkName]: { NetworkID: networkId, IPAddress: ip } }, Ports: {} },
   };
 }
 
-function mockDocker({ mainIp = "172.24.0.2", prIp = "172.25.0.2", mainMarker = {}, prMarker = {}, prNetworkInternal = true, prDatabaseMountType = "tmpfs" } = {}) {
+function mockDocker({ mainIp = "172.24.0.2", prIp = "172.25.0.2", mainMarker = {}, prMarker = {}, prNetworkInternal = true, prDatabaseMountType = "tmpfs", mainAppMountType = "tmpfs", prAppMountType = "tmpfs" } = {}) {
   const names = ["visual-main-app", "visual-main-db", "visual-pr-app", "visual-pr-db", "visual-pr-qa-app"];
   const byName = new Map();
   const common = (environmentId, instanceId) => [
@@ -48,11 +53,11 @@ function mockDocker({ mainIp = "172.24.0.2", prIp = "172.25.0.2", mainMarker = {
   ];
   byName.set("visual-main-app", container("visual-main-app", "app-main", RUN_ID, "visual-main-net", "net-main", [
     "NODE_ENV=production", "DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-main-db/ascent", ...common(MAIN_ENV, MAIN_INSTANCE),
-  ], mainIp));
+  ], mainIp, mainAppMountType));
   byName.set("visual-main-db", container("visual-main-db", "database-main", RUN_ID, "visual-main-net", "net-main", ["POSTGRES_DB=ascent", "POSTGRES_USER=visual"], "172.24.0.3"));
   byName.set("visual-pr-app", container("visual-pr-app", "app-pr", RUN_ID, "visual-pr-net", "net-pr", [
     "NODE_ENV=production", "DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent", ...common(PR_ENV, PR_INSTANCE),
-  ], prIp));
+  ], prIp, prAppMountType));
   byName.set("visual-pr-db", container("visual-pr-db", "database-pr", RUN_ID, "visual-pr-net", "net-pr", ["POSTGRES_DB=ascent", "POSTGRES_USER=visual"], "172.25.0.3", prDatabaseMountType));
   byName.set("visual-pr-qa-app", container("visual-pr-qa-app", "qa", RUN_ID, "visual-pr-net", "net-pr", [
     "NODE_ENV=development", "DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent", "QA_ISOLATION_ENABLED=true",
@@ -151,6 +156,13 @@ describe("disposable visual capture boundary", () => {
     const docker = mockDocker();
     docker.inspectContainer("visual-pr-app").NetworkSettings.Ports["3000/tcp"] = [{ HostIp: "127.0.0.1", HostPort: "3102" }];
     expect(() => verifyDisposableVisualCaptureBoundary(validInput(), docker)).toThrow(/publishes a port outside its private container network/);
+  });
+
+  it.each([
+    ["main", mockDocker({ mainAppMountType: "volume" })],
+    ["PR", mockDocker({ prAppMountType: "volume" })],
+  ])("rejects persistent writable %s app storage", (_role, docker) => {
+    expect(() => verifyDisposableVisualCaptureBoundary(validInput(), docker)).toThrow(/isolated ephemeral app storage/);
   });
 
   it.each([

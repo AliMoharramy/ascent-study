@@ -298,6 +298,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run -d --name visual-main-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=app-main --network visual-main-net \
+            --tmpfs /data:rw,noexec,nosuid,nodev,size=16777216 \
             -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-main-db/ascent \
             -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
             -e VISUAL_CAPTURE_RUN_ID="$QA_RUN_ID" -e VISUAL_CAPTURE_ENVIRONMENT_ID="$QA_MAIN_ENVIRONMENT_ID" \
@@ -305,6 +306,7 @@ jobs:
             -e VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW" -e NODE_OPTIONS=--require=/tmp/visual-clock.cjs \
             -v "$GITHUB_WORKSPACE/pr/scripts/visual-clock.cjs:/tmp/visual-clock.cjs:ro" visual-main:app
           docker run -d --name visual-pr-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=app-pr --network visual-pr-net \
+            --tmpfs /data:rw,noexec,nosuid,nodev,size=16777216 \
             -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent \
             -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
             -e VISUAL_CAPTURE_RUN_ID="$QA_RUN_ID" -e VISUAL_CAPTURE_ENVIRONMENT_ID="$QA_PR_ENVIRONMENT_ID" \

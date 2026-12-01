@@ -68,7 +68,7 @@ function envMap(container) {
   }));
 }
 
-function assertRunningContainer(container, name, runId, role, { ephemeralDatabaseStorage = false } = {}) {
+function assertRunningContainer(container, name, runId, role, { ephemeralDatabaseStorage = false, ephemeralAppStorage = false } = {}) {
   if (container.Name !== `/${name}` || container.State?.Running !== true) reject(`${name} is not the expected running container`);
   const labels = container.Config?.Labels ?? {};
   if (labels["ascent.qa.run"] !== runId || labels["ascent.qa.role"] !== role) reject(`${name} is not owned by this disposable run`);
@@ -77,6 +77,13 @@ function assertRunningContainer(container, name, runId, role, { ephemeralDatabas
     const dataPath = "/var/lib/postgresql/data";
     if (mounts.length !== 1 || mounts[0]?.Type !== "tmpfs" || mounts[0]?.Destination !== dataPath || mounts[0]?.RW !== true ||
         !container.HostConfig?.Tmpfs?.[dataPath]) reject(`${name} is not using isolated ephemeral PostgreSQL storage`);
+  } else if (ephemeralAppStorage) {
+    const dataPath = "/data";
+    const dataMounts = mounts.filter((mount) => mount?.Destination === dataPath);
+    if (dataMounts.length !== 1 || dataMounts[0]?.Type !== "tmpfs" || dataMounts[0]?.RW !== true ||
+        !container.HostConfig?.Tmpfs?.[dataPath] || mounts.some((mount) => mount?.Destination !== dataPath && mount?.RW === true)) {
+      reject(`${name} is not using isolated ephemeral app storage`);
+    }
   } else if (mounts.some((mount) => mount.RW === true)) {
     reject(`${name} has a writable host or named-volume mount`);
   }
@@ -122,7 +129,7 @@ function inspectService(docker, { role, url, revision, environmentId, instanceId
   const app = docker.inspectContainer(definition.app);
   const database = docker.inspectContainer(definition.database);
   const network = docker.inspectNetwork(definition.network);
-  assertRunningContainer(app, definition.app, runId, `app-${definition.labelRole}`);
+  assertRunningContainer(app, definition.app, runId, `app-${definition.labelRole}`, { ephemeralAppStorage: true });
   assertRunningContainer(database, definition.database, runId, `database-${definition.labelRole}`, { ephemeralDatabaseStorage: true });
   if (network.Name !== definition.network || network.Internal !== true || network.Labels?.["ascent.qa.run"] !== runId ||
       network.Labels?.["ascent.qa.role"] !== `network-${definition.labelRole}`) reject(`${definition.network} is not an internal run-owned network`);
