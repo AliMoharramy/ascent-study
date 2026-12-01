@@ -164,8 +164,8 @@ export class Pool {
 `;
   const fakeArgon = String.raw`export async function verify() { return true; }
 `;
-  const fakePixelmatch = String.raw`export default function pixelmatch(_a, _b, _out, width, height) {
-  return width * height;
+  const fakePixelmatch = String.raw`export default function pixelmatch(_a, _b, _out, width, height, options = {}) {
+  return options.threshold === 0 ? 0 : width * height;
 }
 `;
   const fakePuppeteer = String.raw`import fs from "node:fs";
