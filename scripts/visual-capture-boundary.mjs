@@ -80,9 +80,12 @@ function assertRunningContainer(container, name, runId, role, { ephemeralDatabas
   } else if (ephemeralAppStorage) {
     const dataPath = "/data";
     const dataMounts = mounts.filter((mount) => mount?.Destination === dataPath);
-    if (dataMounts.length !== 1 || dataMounts[0]?.Type !== "tmpfs" || dataMounts[0]?.RW !== true ||
-        !container.HostConfig?.Tmpfs?.[dataPath] || mounts.some((mount) => mount?.Destination !== dataPath && mount?.RW === true)) {
-      reject(`${name} is not using isolated ephemeral app storage`);
+    if (dataMounts.length !== 1) reject(name + " is not using isolated ephemeral app storage: expected one /data mount, found " + dataMounts.length);
+    if (dataMounts[0]?.Type !== "tmpfs") reject(name + " is not using isolated ephemeral app storage: /data mount type is " + (dataMounts[0]?.Type ?? "unknown"));
+    if (dataMounts[0]?.RW !== true) reject(name + " is not using isolated ephemeral app storage: /data tmpfs is not writable");
+    if (!container.HostConfig?.Tmpfs?.[dataPath]) reject(name + " is not using isolated ephemeral app storage: Docker tmpfs configuration is missing");
+    if (mounts.some((mount) => mount?.Destination !== dataPath && mount?.RW === true)) {
+      reject(name + " is not using isolated ephemeral app storage: another writable mount is present");
     }
   } else if (mounts.some((mount) => mount.RW === true)) {
     reject(`${name} has a writable host or named-volume mount`);
