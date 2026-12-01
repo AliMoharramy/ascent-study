@@ -9,6 +9,7 @@ import puppeteer from "puppeteer-core";
 import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
 import { ensureTemporaryOnboarding, parseQaArgs, withQaRun } from "./qa-isolation.mjs";
+import { captureReadyVisualPage, installVisualPageOverrides } from "./visual-capture.mjs";
 
 const invocation = parseQaArgs();
 const options = invocation.values;
@@ -20,7 +21,7 @@ const THEMES = ["night", "cream"];
 const DIR = path.join("tests", "visual");
 const MAX_DIFF_RATIO = 0.005; // 0.5 percent of pixels, preserving the existing tolerance.
 const EVIDENCE_DIR = process.env.VISUAL_EVIDENCE_DIR ? path.resolve(process.env.VISUAL_EVIDENCE_DIR) : null;
-const BASELINE_COMMIT = process.env.VISUAL_BASELINE_SHA ?? "852e7980773aa9817dd14aa9af54aae4f635388c";
+const BASELINE_COMMIT = execFileSync("git", ["log", "-1", "--format=%H", "--", "tests/visual"], { encoding: "utf8" }).trim();
 
 function currentBlob(name) {
   try {
@@ -57,6 +58,9 @@ const manifest = {
     timezone: "Asia/Tehran",
     viewport: { width: 1280, height: 900, deviceScaleFactor: 1 },
     fixture: null,
+    fixedNow: process.env.VISUAL_FIXED_NOW ?? null,
+    fixtureId: process.env.VISUAL_FIXTURE_ID ?? "demo-seed-mulberry32-1405",
+    fixtureSha256: process.env.VISUAL_FIXTURE_SHA256 ?? null,
     pixelmatch: { threshold: 0.12, maxDiffRatio: MAX_DIFF_RATIO },
   },
   comparisons: [],
@@ -69,9 +73,14 @@ try {
     const login = await qaRun.login();
     await ensureTemporaryOnboarding(qaRun);
     const cookies = login.cookies;
-    const csrf = login.csrf ?? "";
     const cookieHeader = cookies.map((cookie) => cookie.name + "=" + cookie.value).join("; ");
+    const arenaWarmup = await qaRun.fetch("/arena", { headers: { cookie: cookieHeader } });
+    if (!arenaWarmup.ok) throw new Error("Canonical synthetic arena warm-up failed (HTTP " + arenaWarmup.status + ").");
+    const csrf = login.csrf ?? "";
     manifest.capture.fixture = {
+      id: process.env.VISUAL_FIXTURE_ID ?? "demo-seed-mulberry32-1405",
+      sha256: process.env.VISUAL_FIXTURE_SHA256 ?? null,
+      arenaWarmup: { status: arenaWarmup.status },
       account: qaRun.account.username,
       timezone: qaRun.account.timezone,
       rolloverHour: qaRun.account.rolloverHour,
@@ -106,11 +115,7 @@ try {
     await localeSession.send("Emulation.setLocaleOverride", { locale: "en-US" });
     await page.setExtraHTTPHeaders({ "Accept-Language": "en-US,en;q=0.9" });
     await page.setCookie(...cookies);
-    await page.evaluateOnNewDocument(() => {
-      const style = document.createElement("style");
-      style.textContent = "*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}";
-      document.addEventListener("DOMContentLoaded", () => document.head.appendChild(style));
-    });
+    await installVisualPageOverrides(page, process.env.VISUAL_FIXED_NOW ?? null);
 
     let failures = 0;
     const errors = [];
@@ -136,23 +141,10 @@ try {
             fs.copyFileSync(baselinePath, evidencePaths.baseline);
           }
 
-          await page.goto(base + route, { waitUntil: "domcontentloaded", timeout: 30_000 });
-          await page.evaluate(async () => { await document.fonts.ready; });
-          await page.waitForFunction(() => {
-            const main = document.querySelector("main");
-            const rect = main?.getBoundingClientRect();
-            const visibleImages = [...document.images].filter((image) => {
-              const bounds = image.getBoundingClientRect();
-              return bounds.width > 0 && bounds.height > 0;
-            });
-            return document.readyState === "complete" &&
-              document.fonts.status === "loaded" &&
-              Boolean(main && rect && rect.width > 0 && rect.height > 0) &&
-              Boolean(document.body?.innerText.trim()) &&
-              visibleImages.every((image) => image.complete && image.naturalWidth > 0);
-          }, { timeout: 30_000 });
-          await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-          const shotBuffer = await page.screenshot({ type: "png" });
+          const response = await page.goto(base + route, { waitUntil: "domcontentloaded", timeout: 30_000 });
+          if (!response || !response.ok()) throw new Error(route + " navigation failed.");
+          const captured = await captureReadyVisualPage(page, theme + " " + route);
+          const shotBuffer = captured.buffer;
           const shot = PNG.sync.read(shotBuffer);
           if (evidencePaths) {
             fs.mkdirSync(path.dirname(evidencePaths.actual), { recursive: true });
@@ -166,6 +158,10 @@ try {
             baselineExists: baselineExists,
             baselineBlobSha: baselineExists ? currentBlob(name) : null,
             actualSha256: createHash("sha256").update(shotBuffer).digest("hex"),
+            fonts: captured.fonts,
+            locale: captured.locale,
+            timezone: captured.timezone,
+            renderedReadiness: captured.readiness,
             status: "unresolved",
             diffPixels: null,
             totalPixels: shot.width * shot.height,

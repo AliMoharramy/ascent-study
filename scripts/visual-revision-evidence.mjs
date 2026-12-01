@@ -6,13 +6,16 @@ import path from "node:path";
 import puppeteer from "puppeteer-core";
 import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
+import { captureReadyVisualPage, installVisualPageOverrides } from "./visual-capture.mjs";
 
 const OUT = path.resolve(process.env.VISUAL_EVIDENCE_DIR ?? "visual-baseline-reconciliation");
 const BASE_SHA = process.env.VISUAL_BASE_SHA ?? "";
 const HEAD_SHA = process.env.VISUAL_HEAD_SHA ?? "";
 const FIXED_NOW = process.env.VISUAL_FIXED_NOW ?? "";
 const FIXED_NOW_MS = Date.parse(FIXED_NOW);
-const APPROVED_BASE_SHA = "99ad72ed147d59cf1264988cdb47bec81b6a7cff";
+function latestBaselineCommit(directory = ".") {
+  return execFileSync("git", ["-C", directory, "log", "-1", "--format=%H", "--", "tests/visual"], { encoding: "utf8" }).trim();
+}
 const BASE_URLS = {
   main: process.env.VISUAL_MAIN_URL ?? "",
   pr: process.env.VISUAL_PR_URL ?? "",
@@ -42,7 +45,7 @@ const BASELINE_REVIEW = {
 };
 const manifest = {
   schemaVersion: 1,
-  comparedCommits: { approvedBase: BASE_SHA, prHead: HEAD_SHA, baselineSource: "852e7980773aa9817dd14aa9af54aae4f635388c" },
+  comparedCommits: { approvedBase: BASE_SHA, prHead: HEAD_SHA, baselineSource: null, baseBaselineSource: null },
   environment: {
     os: os.platform(),
     osRelease: os.release(),
@@ -176,30 +179,6 @@ async function warmUpArena(base, session, revision) {
   return { revision: revision, status: response.status };
 }
 
-async function waitForStableRenderedPixels(page, label) {
-  let previous = null;
-  for (let sample = 1; sample <= 8; sample += 1) {
-    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const buffer = await page.screenshot({ type: "png" });
-    const current = PNG.sync.read(buffer);
-    if (previous) {
-      if (current.width !== previous.width || current.height !== previous.height) {
-        throw new Error(label + " changed screenshot dimensions while rendering.");
-      }
-      const diff = new PNG({ width: current.width, height: current.height });
-      const changed = pixelmatch(previous.data, current.data, diff.data, current.width, current.height, {
-        threshold: 0,
-        includeAA: true,
-      });
-      if (changed === 0) {
-        return { buffer: buffer, stableSamples: 2, sampleCount: sample };
-      }
-    }
-    previous = current;
-  }
-  throw new Error(label + " rendered pixels did not stabilize after 8 samples.");
-}
-
 async function capture(browser, revision, attempt, base, session, route, theme) {
   const name = theme + route.replaceAll("/", "-") + ".png";
   const page = await browser.newPage();
@@ -229,49 +208,12 @@ async function capture(browser, revision, attempt, base, session, route, theme) 
   await localeSession.send("Emulation.setLocaleOverride", { locale: LOCALE });
   await page.setExtraHTTPHeaders({ "Accept-Language": "en-US,en;q=0.9" });
   await page.setCookie(...session.cookies);
-  await page.evaluateOnNewDocument((fixedNowMs) => {
-    const NativeDate = Date;
-    class FixedDate extends NativeDate {
-      constructor(...args) {
-        super(...(args.length === 0 ? [fixedNowMs] : args));
-      }
-      static now() { return fixedNowMs; }
-    }
-    Object.defineProperty(globalThis, "Date", { configurable: true, writable: true, value: FixedDate });
-  }, FIXED_NOW_MS);
-  await page.evaluateOnNewDocument(() => {
-    const style = document.createElement("style");
-    style.textContent = "*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}";
-    document.addEventListener("DOMContentLoaded", () => document.head.appendChild(style));
-  });
+  await installVisualPageOverrides(page, FIXED_NOW);
   const response = await page.goto(new URL(route, origin).href, { waitUntil: "domcontentloaded", timeout: 30_000 });
   if (!response || !response.ok()) throw new Error(revision + " " + route + " navigation failed.");
-  await page.waitForFunction(() => {
-    const main = document.querySelector("main");
-    const rect = main?.getBoundingClientRect();
-    const images = [...document.images].filter((image) => {
-      const bounds = image.getBoundingClientRect();
-      return bounds.width > 0 && bounds.height > 0;
-    });
-    return document.readyState === "complete" &&
-      document.fonts.status === "loaded" &&
-      Boolean(main && rect && rect.width > 0 && rect.height > 0) &&
-      Boolean(document.body?.innerText.trim()) &&
-      images.every((image) => image.complete && image.naturalWidth > 0);
-  }, { timeout: 30_000 });
-  const pageMetadata = await page.evaluate(async () => {
-    await document.fonts.ready;
-    return {
-      faces: [...document.fonts].map((font) => ({ family: font.family, weight: font.weight, style: font.style, status: font.status })),
-      language: navigator.language,
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      fontsReady: document.fonts.status === "loaded",
-      documentReady: document.readyState === "complete",
-    };
-  });
   if (new URL(page.url()).origin !== origin) throw new Error(revision + " browser navigation left its loopback app origin.");
-  const stable = await waitForStableRenderedPixels(page, revision + " " + route + " " + theme);
-  const buffer = stable.buffer;
+  const captured = await captureReadyVisualPage(page, revision + " " + route + " " + theme);
+  const buffer = captured.buffer;
   const folder = attempt === 1 ? "first" : "repeat";
   const relative = writePng("actual/" + revision + "/" + folder + "/" + name, buffer);
   manifest.captures.push({
@@ -281,10 +223,10 @@ async function capture(browser, revision, attempt, base, session, route, theme) 
     path: relative,
     sha256: sha256(buffer),
     blockedRequests: blocked,
-    fonts: pageMetadata.faces,
-    locale: pageMetadata.language,
-    timezone: pageMetadata.timezone,
-    renderedReadiness: { documentReady: pageMetadata.documentReady, fontsReady: pageMetadata.fontsReady, stableSamples: stable.stableSamples, sampleCount: stable.sampleCount },
+    fonts: captured.fonts,
+    locale: captured.locale,
+    timezone: captured.timezone,
+    renderedReadiness: captured.readiness,
   });
   if (blocked.length) throw new Error(revision + " capture attempted a non-local browser request.");
   await page.close();
@@ -299,7 +241,7 @@ function writeReport() {
   let html = "<!doctype html><meta charset=\"utf-8\"><title>A0.1-R1 visual baseline evidence</title>";
   html += "<style>body{font:15px system-ui;margin:24px;background:#111827;color:#e5e7eb}h1,h2{color:#fff}table{border-collapse:collapse;width:100%;margin-bottom:20px}td,th{border:1px solid #475569;padding:8px;vertical-align:top}img{max-width:100%;height:auto;background:#fff}.grid{display:grid;grid-template-columns:repeat(3,minmax(240px,1fr));gap:12px}figure{margin:0}figcaption{font-weight:600;margin:6px 0}.unresolved{color:#fbbf24}</style>";
   html += "<h1>A0.1-R1 visual baseline evidence</h1>";
-  html += "<p>Base " + htmlEscape(BASE_SHA) + " · PR " + htmlEscape(HEAD_SHA) + " · Baseline source 852e7980773aa9817dd14aa9af54aae4f635388c</p>";
+  html += "<p>Base " + htmlEscape(BASE_SHA) + " · PR " + htmlEscape(HEAD_SHA) + " · Baseline source " + htmlEscape(manifest.comparedCommits.baselineSource ?? "unavailable") + "</p>";
   html += "<table><thead><tr><th>Image</th><th>Baseline → main</th><th>Baseline → PR</th><th>Main → PR</th><th>Classification</th><th>Affected region</th><th>Reason</th><th>Baseline proposal</th></tr></thead><tbody>";
   for (const entry of manifest.comparisons) {
     html += "<tr><td>" + htmlEscape(entry.name) + "</td><td>" + htmlEscape(formatRatio(entry.baselineToMain?.ratio)) +
@@ -336,7 +278,7 @@ let browser = null;
 let failure = null;
 try {
   if (!Number.isFinite(FIXED_NOW_MS)) throw new Error("VISUAL_FIXED_NOW must be a valid fixed timestamp.");
-  if (BASE_SHA !== APPROVED_BASE_SHA) throw new Error("The pull request base is not the approved base revision.");
+  if (!/^[0-9a-f]{40}$/i.test(BASE_SHA)) throw new Error("The pull request base SHA is missing or invalid.");
   if (!/^[0-9a-f]{40}$/i.test(HEAD_SHA)) throw new Error("The PR head SHA is missing or invalid.");
   if (!CHROME) throw new Error("CHROME_PATH must be set to the pinned Chromium executable.");
   if (!ACCOUNT.username || !ACCOUNT.password) throw new Error("The synthetic demo credentials are not configured.");
@@ -345,8 +287,14 @@ try {
   if (mainBase.origin === prBase.origin) throw new Error("Main and PR must use separate disposable application origins.");
   const checkedOutBase = execFileSync("git", ["-C", "../main", "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const checkedOutHead = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  if (checkedOutBase !== BASE_SHA) throw new Error("The checked out main SHA does not match the approved base.");
+  if (checkedOutBase !== BASE_SHA) throw new Error("The checked out base SHA does not match the pull request base.");
   if (checkedOutHead !== HEAD_SHA) throw new Error("The checked out PR SHA does not match the capture head.");
+  manifest.comparedCommits.baselineSource = latestBaselineCommit(".");
+  manifest.comparedCommits.baseBaselineSource = latestBaselineCommit("../main");
+  if (!/^[0-9a-f]{40}$/i.test(manifest.comparedCommits.baselineSource) ||
+      !/^[0-9a-f]{40}$/i.test(manifest.comparedCommits.baseBaselineSource)) {
+    throw new Error("Could not derive the baseline source commits from Git history.");
+  }
 
   fs.mkdirSync(OUT, { recursive: true });
   for (const name of NAMES) {
