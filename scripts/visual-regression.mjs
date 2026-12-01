@@ -8,7 +8,7 @@ import path from "node:path";
 import puppeteer from "puppeteer-core";
 import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
-import { ensureTemporaryOnboarding, parseQaArgs, validateQaBrowserCaptureUrl, withQaRun } from "./qa-isolation.mjs";
+import { ensureTemporaryOnboarding, parseQaArgs, scopeQaSessionCookiesToVerifiedCaptureOrigin, validateQaBrowserCaptureUrl, withQaRun } from "./qa-isolation.mjs";
 import { verifyDisposableVisualCaptureBoundary } from "./visual-capture-boundary.mjs";
 import { captureReadyVisualPage, installVisualPageOverrides } from "./visual-capture.mjs";
 
@@ -113,6 +113,7 @@ try {
     const login = await qaRun.login();
     await ensureTemporaryOnboarding(qaRun);
     const cookies = login.cookies;
+    const browserCookies = captureBase === base ? cookies : scopeQaSessionCookiesToVerifiedCaptureOrigin(cookies, captureBase, captureBoundary);
     const cookieHeader = cookies.map((cookie) => cookie.name + "=" + cookie.value).join("; ");
     const arenaWarmup = await qaRun.fetch("/arena", { headers: { cookie: cookieHeader } });
     if (!arenaWarmup.ok) throw new Error("Canonical synthetic arena warm-up failed (HTTP " + arenaWarmup.status + ").");
@@ -154,7 +155,7 @@ try {
     const localeSession = await page.target().createCDPSession();
     await localeSession.send("Emulation.setLocaleOverride", { locale: "en-US" });
     await page.setExtraHTTPHeaders({ "Accept-Language": "en-US,en;q=0.9" });
-    await page.setCookie(...cookies);
+    await page.setCookie(...browserCookies);
     await installVisualPageOverrides(page, process.env.VISUAL_FIXED_NOW ?? null);
 
     let failures = 0;

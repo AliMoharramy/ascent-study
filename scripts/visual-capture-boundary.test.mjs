@@ -12,6 +12,7 @@ import {
   isVerifiedVisualCaptureBoundary,
   verifyDisposableVisualCaptureBoundary,
 } from "./visual-capture-boundary.mjs";
+import { scopeQaSessionCookiesToVerifiedCaptureOrigin } from "./qa-isolation.mjs";
 
 const RUN_ID = "25de9d5e-704c-46aa-b4fc-60f5351016e2";
 const MAIN_ENV = "7a4d1977-5aef-4f6a-90bb-8ad06b59d1a2";
@@ -156,6 +157,21 @@ describe("disposable visual capture boundary", () => {
     expect(isVerifiedCaptureOrigin(boundary, "http://172.24.0.2:3000", "main")).toBe(true);
     expect(isVerifiedCaptureOrigin(boundary, "http://172.25.0.2:3000", "pr")).toBe(true);
     expect(boundary.services.map((service) => service.ownerUserId)).toEqual(["same-owner", "same-owner"]);
+  });
+
+  it("scopes the QA session to the verified PR capture origin without changing the session identity", () => {
+    const boundary = verifyDisposableVisualCaptureBoundary(validInput(), mockDocker());
+    const sessionCookies = [
+      { name: "ascent_session", value: "same-session-id", url: "http://172.25.0.4:3000" },
+      { name: "ascent_csrf", value: "same-csrf-id", url: "http://172.25.0.4:3000" },
+    ];
+    const captureCookies = scopeQaSessionCookiesToVerifiedCaptureOrigin(sessionCookies, "http://172.25.0.2:3000", boundary);
+    expect(captureCookies.map((cookie) => [cookie.name, cookie.value, cookie.url])).toEqual([
+      ["ascent_session", "same-session-id", "http://172.25.0.2:3000"],
+      ["ascent_csrf", "same-csrf-id", "http://172.25.0.2:3000"],
+    ]);
+    expect(sessionCookies.every((cookie) => cookie.url === "http://172.25.0.4:3000")).toBe(true);
+    expect(() => scopeQaSessionCookiesToVerifiedCaptureOrigin(sessionCookies, "http://172.24.0.2:3000", boundary)).toThrow(/unverified PR capture origin/);
   });
 
   it("rejects a loopback capture URL that does not match the provisioned container IP", () => {

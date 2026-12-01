@@ -60,6 +60,14 @@ export function validateQaBrowserCaptureUrl(value) {
   return url.origin;
 }
 
+export function scopeQaSessionCookiesToVerifiedCaptureOrigin(cookies, value, boundary) {
+  const captureOrigin = validateQaBrowserCaptureUrl(value);
+  if (!isVerifiedCaptureOrigin(boundary, captureOrigin, "pr")) {
+    throw new Error("QA session cookies cannot be scoped to an unverified PR capture origin.");
+  }
+  return cookies.map((cookie) => ({ ...cookie, url: captureOrigin }));
+}
+
 function validateDatabaseUrl(value) {
   let url;
   try { url = new URL(value); } catch { throw configError("QA_DATABASE_URL"); }
