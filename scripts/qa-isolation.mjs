@@ -2,6 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { verify } from "@node-rs/argon2";
 import { Pool } from "pg";
 import { createQaFixtureOperations } from "./qa-fixtures.mjs";
+import { isVerifiedCaptureOrigin } from "./visual-capture-boundary.mjs";
 
 const REQUIRED_ENV = [
   "QA_APP_BASE_URL",
@@ -469,8 +470,11 @@ export async function withQaRun(options, callback) {
       if (!loginCsrf || !cookies.some(({ name }) => name === "ascent_session")) throw new Error("QA login did not return the expected session cookies.");
       return { cookies, csrf: loginCsrf };
     },
-    async installBrowserGuard(page, { captureBaseUrl = null } = {}) {
+    async installBrowserGuard(page, { captureBaseUrl = null, captureBoundary = null } = {}) {
       const captureOrigin = captureBaseUrl ? validateQaBrowserCaptureUrl(captureBaseUrl) : null;
+      if (captureOrigin && !isVerifiedCaptureOrigin(captureBoundary, captureOrigin)) {
+        throw new Error("Browser capture origin has no verified disposable container and database boundary.");
+      }
       const qaOrigin = new URL(config.appBaseUrl).origin;
       browserPages.add(page);
       page.once("close", () => browserPages.delete(page));
@@ -506,6 +510,12 @@ export async function withQaRun(options, callback) {
             return;
           }
           if (isCaptureOrigin && !isQaOrigin) {
+            const method = request.method().toUpperCase();
+            if (method !== "GET" && method !== "HEAD") {
+              guardErrors.push(`Capture-origin browser mutation was rejected (${method} ${url.pathname}).`);
+              await request.abort("blockedbyclient");
+              return;
+            }
             if (!customInterception) await request.continue();
             return;
           }

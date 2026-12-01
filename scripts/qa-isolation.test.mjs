@@ -232,16 +232,19 @@ function guardRequest(url, redirects = []) {
 }
 
 describe("QA visual capture origin guard", () => {
-  it("keeps QA proofs scoped to the attested app while allowing the explicit disposable capture app", async () => {
+  it("rejects a capture origin without a verified disposable container boundary", async () => {
+    await expect(withQaRun({ env: qaEnv(), poolFactory: () => fixturePool(), fetchImpl: appFetch() }, async (run) => {
+      await run.installBrowserGuard(guardPage(), { captureBaseUrl: "http://127.0.0.1:3102" });
+    })).rejects.toThrow(/verified disposable container and database boundary/);
+  });
+
+  it("keeps ordinary QA browser requests bound to the attested app", async () => {
     await withQaRun({ env: qaEnv(), poolFactory: () => fixturePool(), fetchImpl: appFetch() }, async (run) => {
       const page = guardPage();
-      await run.installBrowserGuard(page, { captureBaseUrl: "http://127.0.0.1:3102" });
-      const captureRequest = guardRequest("http://127.0.0.1:3102/today");
-      await page.dispatchRequest(captureRequest);
-      expect(captureRequest.result().continued).toBe(true);
-      expect(captureRequest.result().headers).not.toHaveProperty("x-ascent-qa-run-id");
+      await run.installBrowserGuard(page);
       const qaRequest = guardRequest("http://127.0.0.1:3198/today");
       await page.dispatchRequest(qaRequest);
+      expect(qaRequest.result().continued).toBe(true);
       expect(qaRequest.result().headers["x-ascent-qa-run-id"]).toBe(RUN_ID);
       expect(qaRequest.result().headers["x-ascent-qa-client-proof"]).toMatch(/^[a-f0-9]{64}$/);
       await run.checkBrowserGuards();
@@ -261,10 +264,10 @@ describe("QA visual capture origin guard", () => {
   it("still blocks unconfigured origins and redirected capture requests", async () => {
     await withQaRun({ env: qaEnv(), poolFactory: () => fixturePool(), fetchImpl: appFetch() }, async (run) => {
       const page = guardPage();
-      await run.installBrowserGuard(page, { captureBaseUrl: "http://127.0.0.1:3102" });
+      await run.installBrowserGuard(page);
       const external = guardRequest("https://example.com/outside");
       const otherPort = guardRequest("http://127.0.0.1:3104/today");
-      const redirected = guardRequest("http://127.0.0.1:3102/today", [{ url: "http://127.0.0.1:3101/today" }]);
+      const redirected = guardRequest("http://127.0.0.1:3198/today", [{ url: "http://127.0.0.1:3198/login" }]);
       await page.dispatchRequest(external);
       await page.dispatchRequest(otherPort);
       await page.dispatchRequest(redirected);

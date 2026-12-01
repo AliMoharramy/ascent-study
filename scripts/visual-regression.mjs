@@ -9,6 +9,7 @@ import puppeteer from "puppeteer-core";
 import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
 import { ensureTemporaryOnboarding, parseQaArgs, validateQaBrowserCaptureUrl, withQaRun } from "./qa-isolation.mjs";
+import { verifyDisposableVisualCaptureBoundary } from "./visual-capture-boundary.mjs";
 import { captureReadyVisualPage, installVisualPageOverrides } from "./visual-capture.mjs";
 
 const invocation = parseQaArgs();
@@ -78,7 +79,35 @@ const manifest = {
 };
 
 let terminalError = null;
+let captureBoundary = null;
 try {
+  if (captureBase !== base) {
+    const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    captureBoundary = verifyDisposableVisualCaptureBoundary({
+      runId: invocation.config.runId,
+      username: invocation.config.username,
+      key: invocation.config.attestationKey,
+      services: [{
+        role: "pr",
+        url: captureBase,
+        revision,
+        environmentId: invocation.config.expectedEnvironmentId,
+        instanceId: process.env.VISUAL_CAPTURE_APP_INSTANCE_ID ?? "",
+      }],
+      qaApp: {
+        url: base,
+        revision,
+        environmentId: invocation.config.expectedEnvironmentId,
+        instanceId: invocation.config.appInstanceId,
+        databaseUrl: invocation.config.databaseUrl,
+      },
+    });
+    manifest.capture.boundary = {
+      services: captureBoundary.services,
+      qaApp: captureBoundary.qaApp,
+      verifiedAt: captureBoundary.verifiedAt,
+    };
+  }
   if (EVIDENCE_DIR && !/^[0-9a-f]{40}$/i.test(BASELINE_COMMIT ?? "")) throw new Error("Could not derive the committed visual baseline source from Git history.");
   await withQaRun({ env: invocation.env }, async (qaRun) => {
     const login = await qaRun.login();
@@ -119,7 +148,7 @@ try {
     });
     manifest.capture.browser = await browser.version();
     const page = await browser.newPage();
-    await qaRun.installBrowserGuard(page, captureBase === base ? {} : { captureBaseUrl: captureBase });
+    await qaRun.installBrowserGuard(page, captureBase === base ? {} : { captureBaseUrl: captureBase, captureBoundary });
     await page.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
     await page.emulateTimezone("Asia/Tehran");
     const localeSession = await page.target().createCDPSession();

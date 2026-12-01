@@ -207,9 +207,9 @@ jobs:
           set -euo pipefail
           test "$(git -C main rev-parse HEAD)" = "$VISUAL_BASE_SHA"
           test "$(git -C pr rev-parse HEAD)" = "$VISUAL_HEAD_SHA"
-          docker build -t visual-main:app main
-          docker build -t visual-pr:app pr
-          docker build --target tools -t visual-pr:tools pr
+          docker build --label "org.opencontainers.image.revision=$VISUAL_BASE_SHA" -t visual-main:app main
+          docker build --label "org.opencontainers.image.revision=$VISUAL_HEAD_SHA" -t visual-pr:app pr
+          docker build --target tools --label "org.opencontainers.image.revision=$VISUAL_HEAD_SHA" -t visual-pr:tools pr
       - name: Create cloned disposable canonical fixtures and QA marker
         working-directory: pr
         env:
@@ -232,13 +232,16 @@ jobs:
           npm run demo:seed
           docker exec visual-seed-db pg_dump -U visual -d ascent --no-owner --no-acl > "$RUNNER_TEMP/visual-fixture.sql"
           echo "VISUAL_FIXTURE_SHA256=$(sha256sum "$RUNNER_TEMP/visual-fixture.sql" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          QA_RUN_ID="$(cat /proc/sys/kernel/random/uuid)"
 
-          docker network create --opt com.docker.network.bridge.enable_ip_masquerade=false visual-main-net
-          docker network create --opt com.docker.network.bridge.enable_ip_masquerade=false visual-pr-net
-          docker run -d --name visual-main-db --network visual-main-net \
+          docker network create --internal --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=network-main visual-main-net
+          docker network create --internal --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=network-pr visual-pr-net
+          docker run -d --name visual-main-db --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=database-main --network visual-main-net -p 127.0.0.1:55438:5432 \
+            --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,nodev,size=1073741824 \
             -e POSTGRES_USER=visual -e POSTGRES_PASSWORD=visual-only-not-prod -e POSTGRES_DB=ascent \
             --health-cmd='pg_isready -U visual -d ascent' --health-interval=2s --health-retries=30 postgres:17-alpine
-          docker run -d --name visual-pr-db --network visual-pr-net -p 127.0.0.1:55437:5432 \
+          docker run -d --name visual-pr-db --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=database-pr --network visual-pr-net -p 127.0.0.1:55437:5432 \
+            --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,nodev,size=1073741824 \
             -e POSTGRES_USER=visual -e POSTGRES_PASSWORD=visual-only-not-prod -e POSTGRES_DB=ascent \
             --health-cmd='pg_isready -U visual -d ascent' --health-interval=2s --health-retries=30 postgres:17-alpine
           for attempt in $(seq 1 60); do
@@ -250,20 +253,40 @@ jobs:
           docker exec -i visual-main-db psql -v ON_ERROR_STOP=1 -U visual -d ascent < "$RUNNER_TEMP/visual-fixture.sql"
           docker exec -i visual-pr-db psql -v ON_ERROR_STOP=1 -U visual -d ascent < "$RUNNER_TEMP/visual-fixture.sql"
 
-          QA_EXPECTED_ENVIRONMENT_ID="$(cat /proc/sys/kernel/random/uuid)"
-          QA_APP_INSTANCE_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_MAIN_ENVIRONMENT_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_PR_ENVIRONMENT_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_MAIN_APP_INSTANCE_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_PR_APP_INSTANCE_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_QA_APP_INSTANCE_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_EXPECTED_ENVIRONMENT_ID="$QA_PR_ENVIRONMENT_ID"
+          QA_APP_INSTANCE_ID="$QA_QA_APP_INSTANCE_ID"
           QA_ATTESTATION_KEY="$(openssl rand -hex 32)"
-          QA_RUN_ID="$(cat /proc/sys/kernel/random/uuid)"
           echo "::add-mask::$QA_ATTESTATION_KEY"
           {
             echo "QA_EXPECTED_ENVIRONMENT_ID=$QA_EXPECTED_ENVIRONMENT_ID"
             echo "QA_APP_INSTANCE_ID=$QA_APP_INSTANCE_ID"
+            echo "QA_MAIN_ENVIRONMENT_ID=$QA_MAIN_ENVIRONMENT_ID"
+            echo "QA_PR_ENVIRONMENT_ID=$QA_PR_ENVIRONMENT_ID"
+            echo "QA_MAIN_APP_INSTANCE_ID=$QA_MAIN_APP_INSTANCE_ID"
+            echo "QA_PR_APP_INSTANCE_ID=$QA_PR_APP_INSTANCE_ID"
+            echo "QA_QA_APP_INSTANCE_ID=$QA_QA_APP_INSTANCE_ID"
+            echo "VISUAL_MAIN_ENVIRONMENT_ID=$QA_MAIN_ENVIRONMENT_ID"
+            echo "VISUAL_PR_ENVIRONMENT_ID=$QA_PR_ENVIRONMENT_ID"
+            echo "VISUAL_MAIN_APP_INSTANCE_ID=$QA_MAIN_APP_INSTANCE_ID"
+            echo "VISUAL_PR_APP_INSTANCE_ID=$QA_PR_APP_INSTANCE_ID"
+            echo "VISUAL_CAPTURE_APP_INSTANCE_ID=$QA_PR_APP_INSTANCE_ID"
             echo "QA_ATTESTATION_KEY=$QA_ATTESTATION_KEY"
             echo "QA_RUN_ID=$QA_RUN_ID"
+            echo "QA_USERNAME=$QA_USERNAME"
+            echo "QA_APP_BASE_URL=http://127.0.0.1:3103"
+            echo "QA_DATABASE_URL=postgresql://visual:visual-only-not-prod@127.0.0.1:55437/ascent"
           } >> "$GITHUB_ENV"
-          QA_BOOTSTRAP_DATABASE_URL=postgresql://visual:visual-only-not-prod@127.0.0.1:55437/ascent
-          export QA_EXPECTED_ENVIRONMENT_ID QA_BOOTSTRAP_DATABASE_URL
+          QA_BOOTSTRAP_DATABASE_URL=postgresql://visual:visual-only-not-prod@127.0.0.1:55438/ascent
+          export QA_EXPECTED_ENVIRONMENT_ID="$QA_MAIN_ENVIRONMENT_ID" QA_BOOTSTRAP_DATABASE_URL
           export QA_APP_DB_ROLE=visual QA_FIXTURE_DB_ROLE=visual
+          npm run qa:isolation:bootstrap
+          QA_BOOTSTRAP_DATABASE_URL=postgresql://visual:visual-only-not-prod@127.0.0.1:55437/ascent
+          export QA_EXPECTED_ENVIRONMENT_ID="$QA_PR_ENVIRONMENT_ID" QA_BOOTSTRAP_DATABASE_URL
           npm run qa:isolation:bootstrap
 
           docker rm -f visual-seed-db
@@ -274,19 +297,23 @@ jobs:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
         run: |
           set -euo pipefail
-          docker run -d --name visual-main-app --network visual-main-net -p 127.0.0.1:3101:3000 \
+          docker run -d --name visual-main-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=app-main --network visual-main-net -p 127.0.0.1:3101:3000 \
             -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-main-db/ascent \
             -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
+            -e VISUAL_CAPTURE_RUN_ID="$QA_RUN_ID" -e VISUAL_CAPTURE_ENVIRONMENT_ID="$QA_MAIN_ENVIRONMENT_ID" \
+            -e VISUAL_CAPTURE_APP_INSTANCE_ID="$QA_MAIN_APP_INSTANCE_ID" \
             -e VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW" -e NODE_OPTIONS=--require=/tmp/visual-clock.cjs \
             -v "$GITHUB_WORKSPACE/pr/scripts/visual-clock.cjs:/tmp/visual-clock.cjs:ro" visual-main:app
-          docker run -d --name visual-pr-app --network visual-pr-net -p 127.0.0.1:3102:3000 \
+          docker run -d --name visual-pr-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=app-pr --network visual-pr-net -p 127.0.0.1:3102:3000 \
             -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent \
             -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
+            -e VISUAL_CAPTURE_RUN_ID="$QA_RUN_ID" -e VISUAL_CAPTURE_ENVIRONMENT_ID="$QA_PR_ENVIRONMENT_ID" \
+            -e VISUAL_CAPTURE_APP_INSTANCE_ID="$QA_PR_APP_INSTANCE_ID" \
             -e VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW" -e NODE_OPTIONS=--require=/tmp/visual-clock.cjs \
             -v "$GITHUB_WORKSPACE/pr/scripts/visual-clock.cjs:/tmp/visual-clock.cjs:ro" visual-pr:app
-          docker run -d --name visual-pr-qa-app --network visual-pr-net -p 127.0.0.1:3103:3000 \
+          docker run -d --name visual-pr-qa-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=qa --network visual-pr-net -p 127.0.0.1:3103:3000 \
             -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent \
-            -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
+            -e NODE_ENV=development -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
             -e QA_ISOLATION_ENABLED=true -e QA_EXPECTED_ENVIRONMENT_ID="$QA_EXPECTED_ENVIRONMENT_ID" \
             -e QA_APP_INSTANCE_ID="$QA_APP_INSTANCE_ID" -e QA_ATTESTATION_KEY="$QA_ATTESTATION_KEY" \
             -e QA_USERNAME="$QA_USERNAME" -e QA_LOG_GATE_DENIALS=true \

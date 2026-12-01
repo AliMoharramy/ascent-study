@@ -7,6 +7,7 @@ import puppeteer from "puppeteer-core";
 import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
 import { captureReadyVisualPage, installVisualPageOverrides } from "./visual-capture.mjs";
+import { installDisposableCaptureBrowserGuard, verifyDisposableVisualCaptureBoundary } from "./visual-capture-boundary.mjs";
 
 const OUT = path.resolve(process.env.VISUAL_EVIDENCE_DIR ?? "visual-baseline-reconciliation");
 const BASE_SHA = process.env.VISUAL_BASE_SHA ?? "";
@@ -73,26 +74,44 @@ const manifest = {
   error: null,
 };
 
-function validateLoopbackBase(label, value, expectedPort) {
+function validateLoopbackBase(label, value) {
   let parsed;
   try {
     parsed = new URL(value);
   } catch {
     throw new Error(label + " must be an explicit loopback URL.");
   }
-  if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || parsed.port !== String(expectedPort) ||
+  if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || !parsed.port ||
       parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.username || parsed.password || value.trim() !== value) {
-    throw new Error(label + " must use its dedicated 127.0.0.1 port.");
+    throw new Error(label + " must use an explicit 127.0.0.1 origin.");
   }
   return parsed;
 }
 
 function safeError(error) {
   let message = error instanceof Error ? error.message : "Visual revision capture failed.";
-  for (const secret of [ACCOUNT.password, BASE_URLS.main, BASE_URLS.pr]) {
+  for (const secret of [ACCOUNT.password, process.env.QA_ATTESTATION_KEY, BASE_URLS.main, BASE_URLS.pr]) {
     if (secret) message = message.replaceAll(secret, "[redacted]");
   }
   return message.slice(0, 500);
+}
+
+let captureBoundary = null;
+const arenaWarmups = new Set();
+
+async function captureFetch(base, method, pathname, init = {}) {
+  const url = new URL(pathname, base.origin);
+  const allowed = (url.pathname === "/api/auth/login" && method === "POST") ||
+    (url.pathname === "/api/prefs" && method === "PATCH") ||
+    (url.pathname === "/arena" && method === "GET");
+  if (!allowed || url.search || url.hash || !captureBoundary?.services?.some((service) => service.origin === base.origin)) {
+    throw new Error("Visual setup request is outside the verified disposable capture contract.");
+  }
+  if (url.pathname === "/arena") {
+    if (arenaWarmups.has(base.origin)) throw new Error("Each disposable Arena fixture may be warmed exactly once.");
+    arenaWarmups.add(base.origin);
+  }
+  return fetch(url, { ...init, method, redirect: "error" });
 }
 
 function mkdirFor(file) {
@@ -137,7 +156,7 @@ function compareFiles(label, leftPath, rightPath, diffPath) {
 }
 
 async function signIn(base) {
-  const response = await fetch(new URL("/api/auth/login", base.origin), {
+  const response = await captureFetch(base, "POST", "/api/auth/login", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(ACCOUNT),
@@ -157,7 +176,7 @@ async function signIn(base) {
 }
 
 async function setTheme(base, session, theme) {
-  const response = await fetch(new URL("/api/prefs", base.origin), {
+  const response = await captureFetch(base, "PATCH", "/api/prefs", {
     method: "PATCH",
     headers: {
       "content-type": "application/json",
@@ -171,7 +190,7 @@ async function setTheme(base, session, theme) {
 }
 
 async function warmUpArena(base, session, revision) {
-  const response = await fetch(new URL("/arena", base.origin), {
+  const response = await captureFetch(base, "GET", "/arena", {
     headers: { cookie: session.cookieHeader },
     redirect: "error",
   });
@@ -182,26 +201,8 @@ async function warmUpArena(base, session, revision) {
 async function capture(browser, revision, attempt, base, session, route, theme) {
   const name = theme + route.replaceAll("/", "-") + ".png";
   const page = await browser.newPage();
-  const blocked = [];
-  await page.setBypassServiceWorker(true);
-  await page.setRequestInterception(true);
+  const guard = await installDisposableCaptureBrowserGuard(page, captureBoundary, revision);
   const origin = base.origin;
-  page.on("request", async (request) => {
-    try {
-      const url = new URL(request.url());
-      const inlineSvg = url.protocol === "data:" && request.resourceType() === "image" &&
-        /^data:image\/svg\+xml;base64,/i.test(request.url()) && request.redirectChain().length === 0;
-      if (!inlineSvg && (url.origin !== origin || request.redirectChain().length > 0)) {
-        blocked.push(url.protocol + "//" + url.host + url.pathname);
-        await request.abort("blockedbyclient");
-        return;
-      }
-      await request.continue();
-    } catch {
-      blocked.push("unparseable browser request");
-      await request.abort("blockedbyclient").catch(() => undefined);
-    }
-  });
   await page.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
   await page.emulateTimezone(TIMEZONE);
   const localeSession = await page.target().createCDPSession();
@@ -213,6 +214,7 @@ async function capture(browser, revision, attempt, base, session, route, theme) 
   if (!response || !response.ok()) throw new Error(revision + " " + route + " navigation failed.");
   if (new URL(page.url()).origin !== origin) throw new Error(revision + " browser navigation left its loopback app origin.");
   const captured = await captureReadyVisualPage(page, revision + " " + route + " " + theme);
+  await guard.check();
   const buffer = captured.buffer;
   const folder = attempt === 1 ? "first" : "repeat";
   const relative = writePng("actual/" + revision + "/" + folder + "/" + name, buffer);
@@ -222,13 +224,12 @@ async function capture(browser, revision, attempt, base, session, route, theme) 
     name: name,
     path: relative,
     sha256: sha256(buffer),
-    blockedRequests: blocked,
+    blockedRequests: guard.blocked,
     fonts: captured.fonts,
     locale: captured.locale,
     timezone: captured.timezone,
     renderedReadiness: captured.readiness,
   });
-  if (blocked.length) throw new Error(revision + " capture attempted a non-local browser request.");
   await page.close();
   return relative;
 }
@@ -282,9 +283,37 @@ try {
   if (!/^[0-9a-f]{40}$/i.test(HEAD_SHA)) throw new Error("The PR head SHA is missing or invalid.");
   if (!CHROME) throw new Error("CHROME_PATH must be set to the pinned Chromium executable.");
   if (!ACCOUNT.username || !ACCOUNT.password) throw new Error("The synthetic demo credentials are not configured.");
-  const mainBase = validateLoopbackBase("VISUAL_MAIN_URL", BASE_URLS.main, 3101);
-  const prBase = validateLoopbackBase("VISUAL_PR_URL", BASE_URLS.pr, 3102);
+  const mainBase = validateLoopbackBase("VISUAL_MAIN_URL", BASE_URLS.main);
+  const prBase = validateLoopbackBase("VISUAL_PR_URL", BASE_URLS.pr);
   if (mainBase.origin === prBase.origin) throw new Error("Main and PR must use separate disposable application origins.");
+  const runId = process.env.QA_RUN_ID ?? "";
+  const username = process.env.QA_USERNAME ?? "";
+  const key = process.env.QA_ATTESTATION_KEY ?? "";
+  const mainEnvironmentId = process.env.VISUAL_MAIN_ENVIRONMENT_ID ?? "";
+  const prEnvironmentId = process.env.VISUAL_PR_ENVIRONMENT_ID ?? "";
+  const mainInstanceId = process.env.VISUAL_MAIN_APP_INSTANCE_ID ?? "";
+  const prInstanceId = process.env.VISUAL_PR_APP_INSTANCE_ID ?? "";
+  captureBoundary = verifyDisposableVisualCaptureBoundary({
+    runId,
+    username,
+    key,
+    services: [
+      { role: "main", url: mainBase.origin, revision: BASE_SHA, environmentId: mainEnvironmentId, instanceId: mainInstanceId },
+      { role: "pr", url: prBase.origin, revision: HEAD_SHA, environmentId: prEnvironmentId, instanceId: prInstanceId },
+    ],
+    qaApp: {
+      url: process.env.QA_APP_BASE_URL ?? "",
+      revision: HEAD_SHA,
+      environmentId: prEnvironmentId,
+      instanceId: process.env.QA_APP_INSTANCE_ID ?? "",
+      databaseUrl: process.env.QA_DATABASE_URL ?? "",
+    },
+  });
+  manifest.captureBoundary = {
+    services: captureBoundary.services,
+    qaApp: captureBoundary.qaApp,
+    verifiedAt: captureBoundary.verifiedAt,
+  };
   const checkedOutBase = execFileSync("git", ["-C", "../main", "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const checkedOutHead = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   if (checkedOutBase !== BASE_SHA) throw new Error("The checked out base SHA does not match the pull request base.");
