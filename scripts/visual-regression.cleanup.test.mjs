@@ -182,9 +182,19 @@ class Page {
   async setExtraHTTPHeaders() {}
   async emulateTimezone() {}
   target() { return { async createCDPSession() { return { async send() {} }; } }; }
-  async evaluate() {}
+  metadataReturned = false;
+  async evaluate() {
+    if (this.metadataReturned) return undefined;
+    this.metadataReturned = true;
+    return {
+      fonts: [],
+      locale: "en-US",
+      timezone: "Asia/Tehran",
+      readiness: { documentReady: true, fontsReady: true, visibleMain: true, visibleImagesReady: true },
+    };
+  }
   async waitForFunction() {}
-  async goto() {}
+  async goto() { return { ok() { return true; } }; }
   async screenshot() {
     return fs.readFileSync(path.join(process.cwd(), "tests", "visual", "night-today.png"));
   }
