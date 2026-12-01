@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import { verify } from "@node-rs/argon2";
 import { Pool } from "pg";
 import { createQaFixtureOperations } from "./qa-fixtures.mjs";
@@ -29,10 +30,20 @@ function required(env, key) {
   return value;
 }
 
+function isPrivateDockerIpv4(hostname) {
+  if (isIP(hostname) !== 4) return false;
+  const [first, second] = hostname.split(".").map(Number);
+  return first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168);
+}
+
+function isLocalQaHost(hostname) {
+  return LOOPBACKS.has(hostname.toLowerCase()) || isPrivateDockerIpv4(hostname);
+}
+
 function validateAppUrl(value) {
   let url;
   try { url = new URL(value); } catch { throw configError("QA_APP_BASE_URL"); }
-  if (!LOOPBACKS.has(url.hostname.toLowerCase()) || !["http:", "https:"].includes(url.protocol) || !url.port ||
+  if (!isLocalQaHost(url.hostname) || !["http:", "https:"].includes(url.protocol) || !url.port ||
       url.username || url.password || url.pathname !== "/" || url.search || url.hash || value.trim() !== value) {
     throw configError("QA_APP_BASE_URL");
   }
@@ -42,7 +53,7 @@ function validateAppUrl(value) {
 export function validateQaBrowserCaptureUrl(value) {
   let url;
   try { url = new URL(value); } catch { throw configError("VISUAL_CAPTURE_BASE_URL"); }
-  if (!LOOPBACKS.has(url.hostname.toLowerCase()) || !["http:", "https:"].includes(url.protocol) || !url.port ||
+  if (!isLocalQaHost(url.hostname) || !["http:", "https:"].includes(url.protocol) || !url.port ||
       url.username || url.password || url.pathname !== "/" || url.search || url.hash || value.trim() !== value) {
     throw configError("VISUAL_CAPTURE_BASE_URL");
   }

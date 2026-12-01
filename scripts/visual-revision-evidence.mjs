@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { isIP } from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -74,16 +75,16 @@ const manifest = {
   error: null,
 };
 
-function validateLoopbackBase(label, value) {
+function validateContainerBase(label, value) {
   let parsed;
   try {
     parsed = new URL(value);
   } catch {
     throw new Error(label + " must be an explicit loopback URL.");
   }
-  if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || !parsed.port ||
+  if (parsed.protocol !== "http:" || isIP(parsed.hostname) !== 4 || !parsed.port ||
       parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.username || parsed.password || value.trim() !== value) {
-    throw new Error(label + " must use an explicit 127.0.0.1 origin.");
+    throw new Error(label + " must use an explicit IPv4 container origin.");
   }
   return parsed;
 }
@@ -283,8 +284,8 @@ try {
   if (!/^[0-9a-f]{40}$/i.test(HEAD_SHA)) throw new Error("The PR head SHA is missing or invalid.");
   if (!CHROME) throw new Error("CHROME_PATH must be set to the pinned Chromium executable.");
   if (!ACCOUNT.username || !ACCOUNT.password) throw new Error("The synthetic demo credentials are not configured.");
-  const mainBase = validateLoopbackBase("VISUAL_MAIN_URL", BASE_URLS.main);
-  const prBase = validateLoopbackBase("VISUAL_PR_URL", BASE_URLS.pr);
+  const mainBase = validateContainerBase("VISUAL_MAIN_URL", BASE_URLS.main);
+  const prBase = validateContainerBase("VISUAL_PR_URL", BASE_URLS.pr);
   if (mainBase.origin === prBase.origin) throw new Error("Main and PR must use separate disposable application origins.");
   const runId = process.env.QA_RUN_ID ?? "";
   const username = process.env.QA_USERNAME ?? "";

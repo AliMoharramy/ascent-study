@@ -5,6 +5,7 @@ import {
   buildAttestationProof,
   buildProbeProof,
   ensureTemporaryOnboarding,
+  validateQaBrowserCaptureUrl,
   withQaRun,
 } from "./qa-isolation.mjs";
 import { createQaFixtureOperations } from "./qa-fixtures.mjs";
@@ -318,6 +319,7 @@ describe("QA isolation preflight", () => {
     "http://127.0.0.1:3198/?mode=unsafe",
     "http://127.0.0.1:3198/#fragment",
     "ftp://127.0.0.1:3198",
+    "http://8.8.8.8:3000",
   ])("rejects an invalid or ambiguous app URL %s before side effects", async (baseUrl) => {
     let opened = 0;
     const fetchImpl = appFetch();
@@ -328,6 +330,15 @@ describe("QA isolation preflight", () => {
     }, async () => assert.fail("run body must not start"))).rejects.toThrow(/QA_APP_BASE_URL/);
     expect(opened).toBe(0);
     expect(fetchImpl.requests).toHaveLength(0);
+  });
+
+  it("keeps QA attestation active on a private Docker app address", async () => {
+    const fetchImpl = appFetch();
+    const appUrl = "http://172.24.0.2:3000";
+    expect(validateQaBrowserCaptureUrl(appUrl)).toBe(appUrl);
+    expect(() => validateQaBrowserCaptureUrl("http://8.8.8.8:3000")).toThrow(/VISUAL_CAPTURE_BASE_URL/);
+    await withQaRun({ env: qaEnv({ QA_APP_BASE_URL: appUrl }), poolFactory: () => fixturePool(), fetchImpl }, async () => {});
+    expect(fetchImpl.requests.map(({ method, pathname }) => [method, pathname])).toEqual([["GET", "/api/qa/isolation"]]);
   });
 
   it("rejects a wrong localhost service without issuing an HTTP mutation or SQL write", async () => {

@@ -24,7 +24,7 @@ const USERNAME = "qa-visual";
 const BASE_SHA = "a".repeat(40);
 const HEAD_SHA = "b".repeat(40);
 
-function container(name, role, runId, networkName, networkId, env, ports = {}, databaseMountType = "tmpfs") {
+function container(name, role, runId, networkName, networkId, env, ip, databaseMountType = "tmpfs") {
   const id = `id-${name}`;
   return {
     Id: id,
@@ -34,11 +34,11 @@ function container(name, role, runId, networkName, networkId, env, ports = {}, d
     Config: { Labels: { "ascent.qa.run": runId, "ascent.qa.role": role }, Env: env, Image: role.startsWith("database") ? "postgres:17-alpine" : "app:test" },
     Mounts: role.startsWith("database") ? [{ Type: databaseMountType, Destination: "/var/lib/postgresql/data", RW: true }] : [],
     HostConfig: role.startsWith("database") ? { Tmpfs: { "/var/lib/postgresql/data": "rw,noexec,nosuid,nodev,size=1073741824" } } : {},
-    NetworkSettings: { Networks: { [networkName]: { NetworkID: networkId } }, Ports: ports },
+    NetworkSettings: { Networks: { [networkName]: { NetworkID: networkId, IPAddress: ip } }, Ports: {} },
   };
 }
 
-function mockDocker({ mainPort = "3101", prPort = "3102", mainMarker = {}, prMarker = {}, prNetworkInternal = true, prDatabaseMountType = "tmpfs" } = {}) {
+function mockDocker({ mainIp = "172.24.0.2", prIp = "172.25.0.2", mainMarker = {}, prMarker = {}, prNetworkInternal = true, prDatabaseMountType = "tmpfs" } = {}) {
   const names = ["visual-main-app", "visual-main-db", "visual-pr-app", "visual-pr-db", "visual-pr-qa-app"];
   const byName = new Map();
   const common = (environmentId, instanceId) => [
@@ -48,20 +48,16 @@ function mockDocker({ mainPort = "3101", prPort = "3102", mainMarker = {}, prMar
   ];
   byName.set("visual-main-app", container("visual-main-app", "app-main", RUN_ID, "visual-main-net", "net-main", [
     "NODE_ENV=production", "DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-main-db/ascent", ...common(MAIN_ENV, MAIN_INSTANCE),
-  ], { "3000/tcp": [{ HostIp: "127.0.0.1", HostPort: mainPort }] }));
-  byName.set("visual-main-db", container("visual-main-db", "database-main", RUN_ID, "visual-main-net", "net-main", ["POSTGRES_DB=ascent", "POSTGRES_USER=visual"], {
-    "5432/tcp": [{ HostIp: "127.0.0.1", HostPort: "55438" }],
-  }));
+  ], mainIp));
+  byName.set("visual-main-db", container("visual-main-db", "database-main", RUN_ID, "visual-main-net", "net-main", ["POSTGRES_DB=ascent", "POSTGRES_USER=visual"], "172.24.0.3"));
   byName.set("visual-pr-app", container("visual-pr-app", "app-pr", RUN_ID, "visual-pr-net", "net-pr", [
     "NODE_ENV=production", "DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent", ...common(PR_ENV, PR_INSTANCE),
-  ], { "3000/tcp": [{ HostIp: "127.0.0.1", HostPort: prPort }] }));
-  byName.set("visual-pr-db", container("visual-pr-db", "database-pr", RUN_ID, "visual-pr-net", "net-pr", ["POSTGRES_DB=ascent", "POSTGRES_USER=visual"], {
-    "5432/tcp": [{ HostIp: "127.0.0.1", HostPort: "55437" }],
-  }, prDatabaseMountType));
+  ], prIp));
+  byName.set("visual-pr-db", container("visual-pr-db", "database-pr", RUN_ID, "visual-pr-net", "net-pr", ["POSTGRES_DB=ascent", "POSTGRES_USER=visual"], "172.25.0.3", prDatabaseMountType));
   byName.set("visual-pr-qa-app", container("visual-pr-qa-app", "qa", RUN_ID, "visual-pr-net", "net-pr", [
     "NODE_ENV=development", "DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent", "QA_ISOLATION_ENABLED=true",
     `QA_EXPECTED_ENVIRONMENT_ID=${PR_ENV}`, `QA_APP_INSTANCE_ID=${QA_INSTANCE}`, `QA_USERNAME=${USERNAME}`, `QA_ATTESTATION_KEY=${KEY}`,
-  ], { "3000/tcp": [{ HostIp: "127.0.0.1", HostPort: "3103" }] }));
+  ], "172.25.0.4"));
 
   const entries = (containerNames) => Object.fromEntries(containerNames.map((name) => [byName.get(name).Id, { Name: name }]));
   const networks = new Map([
@@ -85,21 +81,21 @@ function mockDocker({ mainPort = "3101", prPort = "3102", mainMarker = {}, prMar
   };
 }
 
-function validInput({ mainPort = "3101", prPort = "3102" } = {}) {
+function validInput() {
   return {
     runId: RUN_ID,
     username: USERNAME,
     key: KEY,
     services: [
-      { role: "main", url: `http://127.0.0.1:${mainPort}`, revision: BASE_SHA, environmentId: MAIN_ENV, instanceId: MAIN_INSTANCE },
-      { role: "pr", url: `http://127.0.0.1:${prPort}`, revision: HEAD_SHA, environmentId: PR_ENV, instanceId: PR_INSTANCE },
+      { role: "main", url: "http://172.24.0.2:3000", revision: BASE_SHA, environmentId: MAIN_ENV, instanceId: MAIN_INSTANCE },
+      { role: "pr", url: "http://172.25.0.2:3000", revision: HEAD_SHA, environmentId: PR_ENV, instanceId: PR_INSTANCE },
     ],
     qaApp: {
-      url: "http://127.0.0.1:3103",
+      url: "http://172.25.0.4:3000",
       revision: HEAD_SHA,
       environmentId: PR_ENV,
       instanceId: QA_INSTANCE,
-      databaseUrl: "postgresql://visual:disposable@127.0.0.1:55437/ascent",
+      databaseUrl: "postgresql://visual:disposable@172.25.0.3:5432/ascent",
     },
   };
 }
@@ -123,14 +119,14 @@ function testPage() {
   };
 }
 
-function browserRequest(url, method, redirects = []) {
+function browserRequest(url, method, redirects = [], onContinue = async () => {}) {
   const state = { continued: false, abortReason: null };
   return {
     url: () => url,
     method: () => method,
     resourceType: () => "document",
     redirectChain: () => redirects,
-    async continue() { state.continued = true; await fetch(url, { method }); },
+    async continue() { state.continued = true; await onContinue(url, method); },
     async abort(reason) { state.abortReason = reason; },
     state,
   };
@@ -140,9 +136,21 @@ describe("disposable visual capture boundary", () => {
   it("verifies app revisions, container bindings, internal networks, and live database markers", () => {
     const boundary = verifyDisposableVisualCaptureBoundary(validInput(), mockDocker());
     expect(isVerifiedVisualCaptureBoundary(boundary)).toBe(true);
-    expect(isVerifiedCaptureOrigin(boundary, "http://127.0.0.1:3101", "main")).toBe(true);
-    expect(isVerifiedCaptureOrigin(boundary, "http://127.0.0.1:3102", "pr")).toBe(true);
+    expect(isVerifiedCaptureOrigin(boundary, "http://172.24.0.2:3000", "main")).toBe(true);
+    expect(isVerifiedCaptureOrigin(boundary, "http://172.25.0.2:3000", "pr")).toBe(true);
     expect(boundary.services.map((service) => service.ownerUserId)).toEqual(["same-owner", "same-owner"]);
+  });
+
+  it("rejects a loopback capture URL that does not match the provisioned container IP", () => {
+    const input = validInput();
+    input.services[1].url = "http://127.0.0.1:3000";
+    expect(() => verifyDisposableVisualCaptureBoundary(input, mockDocker())).toThrow(/URL does not resolve to the verified container address/);
+  });
+
+  it("rejects published capture ports outside the private Docker network", () => {
+    const docker = mockDocker();
+    docker.inspectContainer("visual-pr-app").NetworkSettings.Ports["3000/tcp"] = [{ HostIp: "127.0.0.1", HostPort: "3102" }];
+    expect(() => verifyDisposableVisualCaptureBoundary(validInput(), docker)).toThrow(/publishes a port outside its private container network/);
   });
 
   it.each([
@@ -178,39 +186,35 @@ describe("disposable visual capture boundary", () => {
     let requestCount = 0;
     const sideEffectDir = fs.mkdtempSync(path.join(os.tmpdir(), "visual-capture-effects-"));
     const persistedEffects = path.join(sideEffectDir, "requests.log");
-    const server = http.createServer((request, response) => {
+    const record = (url, method) => {
       requestCount += 1;
-      if (request.url === "/api/prefs" || request.url === "/arena") fs.appendFileSync(persistedEffects, request.method + " " + request.url + "\n");
-      response.writeHead(200, { "content-type": "text/plain" });
-      response.end("ok");
-    });
-    const port = await listen(server);
+      fs.appendFileSync(persistedEffects, method + " " + new URL(url).pathname + "\n");
+    };
     try {
-      const input = validInput({ prPort: String(port) });
-      const boundary = verifyDisposableVisualCaptureBoundary(input, mockDocker({ prPort: String(port) }));
+      const boundary = verifyDisposableVisualCaptureBoundary(validInput(), mockDocker());
       const page = testPage();
       const guard = await installDisposableCaptureBrowserGuard(page, boundary, "pr");
-      const mutation = browserRequest(`http://127.0.0.1:${port}/api/prefs`, "PATCH");
+      const origin = boundary.services.find((service) => service.role === "pr").origin;
+      const mutation = browserRequest(`${origin}/api/prefs`, "PATCH", [], record);
       await page.dispatch(mutation);
       expect(mutation.state).toMatchObject({ continued: false, abortReason: "blockedbyclient" });
       expect(requestCount).toBe(0);
       expect(fs.existsSync(persistedEffects)).toBe(false);
       await expect(guard.check()).rejects.toThrow(/unsafe request/);
 
-      const sideEffectingGet = browserRequest(`http://127.0.0.1:${port}/arena`, "GET");
+      const sideEffectingGet = browserRequest(`${origin}/arena`, "GET", [], record);
       await page.dispatch(sideEffectingGet);
       expect(sideEffectingGet.state.continued).toBe(true);
       expect(requestCount).toBe(1);
       expect(fs.readFileSync(persistedEffects, "utf8")).toBe("GET /arena\n");
 
-      const redirected = browserRequest(`http://127.0.0.1:${port}/today`, "GET", [{ url: "http://127.0.0.1:3101/today" }]);
+      const redirected = browserRequest(`${origin}/today`, "GET", [{ url: "http://172.24.0.2:3000/today" }], record);
       await page.dispatch(redirected);
       expect(redirected.state.abortReason).toBe("blockedbyclient");
       expect(requestCount).toBe(1);
       expect(fs.readFileSync(persistedEffects, "utf8")).toBe("GET /arena\n");
       await expect(guard.check()).rejects.toThrow(/unsafe request/);
     } finally {
-      await close(server);
       fs.rmSync(sideEffectDir, { recursive: true, force: true });
     }
   });

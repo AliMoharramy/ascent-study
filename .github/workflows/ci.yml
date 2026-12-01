@@ -161,10 +161,6 @@ jobs:
       VISUAL_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       VISUAL_FIXED_NOW: 2026-12-01T06:00:00.000Z
       VISUAL_POSTGRES_IMAGE: postgres:17-alpine
-      VISUAL_MAIN_URL: http://127.0.0.1:3101
-      VISUAL_PR_URL: http://127.0.0.1:3102
-      VISUAL_CAPTURE_BASE_URL: http://127.0.0.1:3102
-      VISUAL_QA_URL: http://127.0.0.1:3103
       VISUAL_FIXTURE_ID: demo-seed-mulberry32-1405
       VISUAL_DEMO_USERNAME: qa-visual
       VISUAL_DEMO_PASSWORD: demo-password-123
@@ -236,11 +232,11 @@ jobs:
 
           docker network create --internal --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=network-main visual-main-net
           docker network create --internal --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=network-pr visual-pr-net
-          docker run -d --name visual-main-db --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=database-main --network visual-main-net -p 127.0.0.1:55438:5432 \
+          docker run -d --name visual-main-db --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=database-main --network visual-main-net \
             --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,nodev,size=1073741824 \
             -e POSTGRES_USER=visual -e POSTGRES_PASSWORD=visual-only-not-prod -e POSTGRES_DB=ascent \
             --health-cmd='pg_isready -U visual -d ascent' --health-interval=2s --health-retries=30 postgres:17-alpine
-          docker run -d --name visual-pr-db --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=database-pr --network visual-pr-net -p 127.0.0.1:55437:5432 \
+          docker run -d --name visual-pr-db --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=database-pr --network visual-pr-net \
             --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,nodev,size=1073741824 \
             -e POSTGRES_USER=visual -e POSTGRES_PASSWORD=visual-only-not-prod -e POSTGRES_DB=ascent \
             --health-cmd='pg_isready -U visual -d ascent' --health-interval=2s --health-retries=30 postgres:17-alpine
@@ -253,21 +249,10 @@ jobs:
           docker exec -i visual-main-db psql -v ON_ERROR_STOP=1 -U visual -d ascent < "$RUNNER_TEMP/visual-fixture.sql"
           docker exec -i visual-pr-db psql -v ON_ERROR_STOP=1 -U visual -d ascent < "$RUNNER_TEMP/visual-fixture.sql"
 
-          wait_for_published_database() {
-            local label="$1"
-            local url="$2"
-            for attempt in $(seq 1 30); do
-              if QA_DATABASE_PROBE_URL="$url" node --input-type=module -e 'import { Pool } from "pg"; const pool = new Pool({ connectionString: process.env.QA_DATABASE_PROBE_URL, max: 1, connectionTimeoutMillis: 1000 }); try { await pool.query("SELECT 1"); } finally { await pool.end(); }' >/dev/null 2>&1; then
-                echo "$label published PostgreSQL port is ready"
-                return 0
-              fi
-              sleep 1
-            done
-            echo "$label published PostgreSQL port did not accept an authenticated query" >&2
-            return 1
-          }
-          wait_for_published_database visual-main postgresql://visual:visual-only-not-prod@127.0.0.1:55438/ascent
-          wait_for_published_database visual-pr postgresql://visual:visual-only-not-prod@127.0.0.1:55437/ascent
+          MAIN_DATABASE_IP="$(docker inspect --format='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' visual-main-db)"
+          PR_DATABASE_IP="$(docker inspect --format='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' visual-pr-db)"
+          test -n "$MAIN_DATABASE_IP"
+          test -n "$PR_DATABASE_IP"
 
           QA_MAIN_ENVIRONMENT_ID="$(cat /proc/sys/kernel/random/uuid)"
           QA_PR_ENVIRONMENT_ID="$(cat /proc/sys/kernel/random/uuid)"
@@ -294,14 +279,13 @@ jobs:
             echo "QA_ATTESTATION_KEY=$QA_ATTESTATION_KEY"
             echo "QA_RUN_ID=$QA_RUN_ID"
             echo "QA_USERNAME=$QA_USERNAME"
-            echo "QA_APP_BASE_URL=http://127.0.0.1:3103"
-            echo "QA_DATABASE_URL=postgresql://visual:visual-only-not-prod@127.0.0.1:55437/ascent"
+            echo "QA_DATABASE_URL=postgresql://visual:visual-only-not-prod@$PR_DATABASE_IP:5432/ascent"
           } >> "$GITHUB_ENV"
-          QA_BOOTSTRAP_DATABASE_URL=postgresql://visual:visual-only-not-prod@127.0.0.1:55438/ascent
+          QA_BOOTSTRAP_DATABASE_URL="postgresql://visual:visual-only-not-prod@$MAIN_DATABASE_IP:5432/ascent"
           export QA_EXPECTED_ENVIRONMENT_ID="$QA_MAIN_ENVIRONMENT_ID" QA_BOOTSTRAP_DATABASE_URL
           export QA_APP_DB_ROLE=visual QA_FIXTURE_DB_ROLE=visual
           npm run qa:isolation:bootstrap
-          QA_BOOTSTRAP_DATABASE_URL=postgresql://visual:visual-only-not-prod@127.0.0.1:55437/ascent
+          QA_BOOTSTRAP_DATABASE_URL="postgresql://visual:visual-only-not-prod@$PR_DATABASE_IP:5432/ascent"
           export QA_EXPECTED_ENVIRONMENT_ID="$QA_PR_ENVIRONMENT_ID" QA_BOOTSTRAP_DATABASE_URL
           npm run qa:isolation:bootstrap
 
@@ -313,21 +297,21 @@ jobs:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
         run: |
           set -euo pipefail
-          docker run -d --name visual-main-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=app-main --network visual-main-net -p 127.0.0.1:3101:3000 \
+          docker run -d --name visual-main-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=app-main --network visual-main-net \
             -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-main-db/ascent \
             -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
             -e VISUAL_CAPTURE_RUN_ID="$QA_RUN_ID" -e VISUAL_CAPTURE_ENVIRONMENT_ID="$QA_MAIN_ENVIRONMENT_ID" \
             -e VISUAL_CAPTURE_APP_INSTANCE_ID="$QA_MAIN_APP_INSTANCE_ID" \
             -e VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW" -e NODE_OPTIONS=--require=/tmp/visual-clock.cjs \
             -v "$GITHUB_WORKSPACE/pr/scripts/visual-clock.cjs:/tmp/visual-clock.cjs:ro" visual-main:app
-          docker run -d --name visual-pr-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=app-pr --network visual-pr-net -p 127.0.0.1:3102:3000 \
+          docker run -d --name visual-pr-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=app-pr --network visual-pr-net \
             -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent \
             -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
             -e VISUAL_CAPTURE_RUN_ID="$QA_RUN_ID" -e VISUAL_CAPTURE_ENVIRONMENT_ID="$QA_PR_ENVIRONMENT_ID" \
             -e VISUAL_CAPTURE_APP_INSTANCE_ID="$QA_PR_APP_INSTANCE_ID" \
             -e VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW" -e NODE_OPTIONS=--require=/tmp/visual-clock.cjs \
             -v "$GITHUB_WORKSPACE/pr/scripts/visual-clock.cjs:/tmp/visual-clock.cjs:ro" visual-pr:app
-          docker run -d --name visual-pr-qa-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=qa --network visual-pr-net -p 127.0.0.1:3103:3000 \
+          docker run -d --name visual-pr-qa-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=qa --network visual-pr-net \
             -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent \
             -e NODE_ENV=development -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
             -e QA_ISOLATION_ENABLED=true -e QA_EXPECTED_ENVIRONMENT_ID="$QA_EXPECTED_ENVIRONMENT_ID" \
@@ -351,6 +335,22 @@ jobs:
             docker logs "$name" 2>&1 | sed -e 's/visual-only-not-prod/[redacted]/g' -e 's/demo-password-123/[redacted]/g' >&2 || true
             return 1
           }
+          MAIN_APP_IP="$(docker inspect --format='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' visual-main-app)"
+          PR_APP_IP="$(docker inspect --format='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' visual-pr-app)"
+          QA_APP_IP="$(docker inspect --format='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' visual-pr-qa-app)"
+          test -n "$MAIN_APP_IP"
+          test -n "$PR_APP_IP"
+          test -n "$QA_APP_IP"
+          VISUAL_MAIN_URL="http://$MAIN_APP_IP:3000"
+          VISUAL_PR_URL="http://$PR_APP_IP:3000"
+          VISUAL_QA_URL="http://$QA_APP_IP:3000"
+          {
+            echo "VISUAL_MAIN_URL=$VISUAL_MAIN_URL"
+            echo "VISUAL_PR_URL=$VISUAL_PR_URL"
+            echo "VISUAL_QA_URL=$VISUAL_QA_URL"
+            echo "VISUAL_CAPTURE_BASE_URL=$VISUAL_PR_URL"
+            echo "QA_APP_BASE_URL=$VISUAL_QA_URL"
+          } >> "$GITHUB_ENV"
           wait_for_app visual-main-app "$VISUAL_MAIN_URL"
           wait_for_app visual-pr-app "$VISUAL_PR_URL"
           wait_for_app visual-pr-qa-app "$VISUAL_QA_URL"
@@ -367,8 +367,6 @@ jobs:
         if: always() && steps.visual_apps.outcome == 'success'
         working-directory: pr
         env:
-          QA_APP_BASE_URL: http://127.0.0.1:3103
-          QA_DATABASE_URL: postgresql://visual:visual-only-not-prod@127.0.0.1:55437/ascent
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           VISUAL_EVIDENCE_DIR: ${{ runner.temp }}/visual-regression-evidence
           VISUAL_CHECKOUT_SHA: ${{ github.event.pull_request.head.sha }}

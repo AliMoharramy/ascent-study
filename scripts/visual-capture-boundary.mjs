@@ -1,31 +1,32 @@
 import { execFileSync } from "node:child_process";
+import { isIP } from "node:net";
 
 const VERIFIED_BOUNDARIES = new WeakSet();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SERVICE = {
-  main: { app: "visual-main-app", database: "visual-main-db", network: "visual-main-net", databasePort: "55438", labelRole: "main" },
-  pr: { app: "visual-pr-app", database: "visual-pr-db", network: "visual-pr-net", databasePort: "55437", labelRole: "pr" },
+  main: { app: "visual-main-app", database: "visual-main-db", network: "visual-main-net", labelRole: "main" },
+  pr: { app: "visual-pr-app", database: "visual-pr-db", network: "visual-pr-net", labelRole: "pr" },
 };
-const QA_APP = { name: "visual-pr-qa-app", port: "3103", labelRole: "qa" };
+const QA_APP = { name: "visual-pr-qa-app", port: "3000", labelRole: "qa" };
 
 function reject(reason) {
   throw new Error(`Disposable visual capture boundary rejected: ${reason}.`);
 }
 
-function parseLoopbackUrl(label, value) {
+function parseContainerUrl(label, value, port) {
   let url;
   try { url = new URL(value); } catch { reject(`${label} is invalid`); }
-  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password ||
-      url.pathname !== "/" || url.search || url.hash || value.trim() !== value) reject(`${label} is not an explicit loopback origin`);
+  if (url.protocol !== "http:" || isIP(url.hostname) !== 4 || url.port !== String(port) || url.username || url.password ||
+      url.pathname !== "/" || url.search || url.hash || value.trim() !== value) reject(`${label} is not an explicit container-IP origin`);
   return url;
 }
 
 function parseQaDatabaseUrl(value) {
   let url;
   try { url = new URL(value); } catch { reject("QA_DATABASE_URL is invalid"); }
-  if (!["postgres:", "postgresql:"].includes(url.protocol) || !["127.0.0.1", "localhost"].includes(url.hostname) ||
-      !url.port || !url.username || !url.password || url.pathname !== "/ascent" || url.search || url.hash) {
-    reject("QA_DATABASE_URL is not a dedicated loopback connection");
+  if (!["postgres:", "postgresql:"].includes(url.protocol) || isIP(url.hostname) !== 4 || url.port !== "5432" ||
+      !url.username || !url.password || url.pathname !== "/ascent" || url.search || url.hash) {
+    reject("QA_DATABASE_URL is not an explicit connection to the disposable container network");
   }
   return url;
 }
@@ -87,10 +88,15 @@ function assertNetwork(container, network, name) {
   if (keys.length !== 1 || keys[0] !== name || attached[name]?.NetworkID !== network.Id) reject(`${container.Name} is attached outside its isolated network`);
 }
 
-function assertPublishedPort(container, containerPort, hostPort) {
-  const bindings = container.NetworkSettings?.Ports?.[`${containerPort}/tcp`] ?? [];
-  if (bindings.length !== 1 || bindings[0]?.HostIp !== "127.0.0.1" || bindings[0]?.HostPort !== String(hostPort)) {
-    reject(`${container.Name} does not have the expected loopback-only port binding`);
+function getContainerIp(container, networkName) {
+  const ip = container.NetworkSettings?.Networks?.[networkName]?.IPAddress ?? "";
+  if (isIP(ip) !== 4) reject(`${container.Name} has no IPv4 address on ${networkName}`);
+  return ip;
+}
+
+function assertNoPublishedPorts(container) {
+  if (Object.values(container.NetworkSettings?.Ports ?? {}).some((bindings) => Array.isArray(bindings) && bindings.length > 0)) {
+    reject(`${container.Name} publishes a port outside its private container network`);
   }
 }
 
@@ -109,7 +115,7 @@ function assertMarker(marker, expectedEnvironmentId, username, role) {
 
 function inspectService(docker, { role, url, revision, environmentId, instanceId, runId, username, qaApp }) {
   const definition = SERVICE[role];
-  const origin = parseLoopbackUrl(`VISUAL_${role.toUpperCase()}_URL`, url);
+  const origin = parseContainerUrl(`VISUAL_${role.toUpperCase()}_URL`, url, 3000);
   if (!/^[0-9a-f]{40}$/i.test(revision ?? "")) reject(`${role} revision is invalid`);
   if (!UUID.test(environmentId ?? "") || !UUID.test(instanceId ?? "")) reject(`${role} environment identity is missing or malformed`);
 
@@ -122,8 +128,11 @@ function inspectService(docker, { role, url, revision, environmentId, instanceId
       network.Labels?.["ascent.qa.role"] !== `network-${definition.labelRole}`) reject(`${definition.network} is not an internal run-owned network`);
   assertNetwork(app, network, definition.network);
   assertNetwork(database, network, definition.network);
-  assertPublishedPort(app, 3000, origin.port);
-  assertPublishedPort(database, 5432, definition.databasePort);
+  assertNoPublishedPorts(app);
+  assertNoPublishedPorts(database);
+  const appIp = getContainerIp(app, definition.network);
+  const databaseIp = getContainerIp(database, definition.network);
+  if (origin.hostname !== appIp) reject(`${definition.app} URL does not resolve to the verified container address`);
   if ((database.Config?.Image ?? "") !== "postgres:17-alpine" || envMap(database).get("POSTGRES_DB") !== "ascent" ||
       envMap(database).get("POSTGRES_USER") !== "visual") reject(`${definition.database} is not the expected disposable PostgreSQL container`);
   const appEnv = envMap(app);
@@ -154,29 +163,33 @@ function inspectService(docker, { role, url, revision, environmentId, instanceId
     databaseContainerId: database.Id,
     network: definition.network,
     networkId: network.Id,
+    appIp,
+    databaseIp,
     environmentId: marker.environmentId,
     ownerUserId: marker.ownerUserId,
     systemIdentifier: marker.systemIdentifier,
     databaseOid: marker.databaseOid,
-    databaseHostPort: definition.databasePort,
   };
 }
 
 function inspectQaApp(docker, { url, runId, revision, environmentId, instanceId, username, key, databaseUrl }) {
-  const origin = parseLoopbackUrl("QA_APP_BASE_URL", url);
-  if (origin.port !== QA_APP.port) reject("QA app is not on its provisioned port");
+  const origin = parseContainerUrl("QA_APP_BASE_URL", url, QA_APP.port);
   const qa = docker.inspectContainer(QA_APP.name);
+  const database = docker.inspectContainer(SERVICE.pr.database);
   const network = docker.inspectNetwork(SERVICE.pr.network);
   assertRunningContainer(qa, QA_APP.name, runId, "qa");
   assertNetwork(qa, network, SERVICE.pr.network);
-  assertPublishedPort(qa, 3000, QA_APP.port);
+  assertNoPublishedPorts(qa);
+  const qaIp = getContainerIp(qa, SERVICE.pr.network);
+  const databaseIp = getContainerIp(database, SERVICE.pr.network);
+  if (origin.hostname !== qaIp) reject("QA_APP_BASE_URL does not resolve to the verified QA app container");
   const env = envMap(qa);
   if (env.get("QA_ISOLATION_ENABLED") !== "true" || env.get("QA_EXPECTED_ENVIRONMENT_ID") !== environmentId ||
       env.get("QA_APP_INSTANCE_ID") !== instanceId || env.get("QA_USERNAME") !== username || env.get("QA_ATTESTATION_KEY") !== key ||
       env.get("NODE_ENV") !== "development") reject("QA app isolation configuration does not match the run");
   assertDatabaseUrl(env.get("DATABASE_URL") ?? "", SERVICE.pr.database);
   const direct = parseQaDatabaseUrl(databaseUrl);
-  if (direct.port !== SERVICE.pr.databasePort) reject("QA_DATABASE_URL does not map to the verified PR database container");
+  if (direct.hostname !== databaseIp) reject("QA_DATABASE_URL does not map to the verified PR database container");
   const image = docker.inspectImage(qa.Image);
   if (image.Id !== qa.Image || image.Config?.Labels?.["org.opencontainers.image.revision"] !== revision) reject("QA app image is not built from the PR revision");
   const names = Object.values(network.Containers ?? {}).map((entry) => entry.Name).sort();
