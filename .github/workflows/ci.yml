@@ -163,6 +163,7 @@ jobs:
       VISUAL_POSTGRES_IMAGE: postgres:17-alpine
       VISUAL_MAIN_URL: http://127.0.0.1:3101
       VISUAL_PR_URL: http://127.0.0.1:3102
+      VISUAL_CAPTURE_BASE_URL: http://127.0.0.1:3102
       VISUAL_QA_URL: http://127.0.0.1:3103
       VISUAL_FIXTURE_ID: demo-seed-mulberry32-1405
       VISUAL_DEMO_USERNAME: qa-visual

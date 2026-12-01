@@ -38,6 +38,16 @@ function validateAppUrl(value) {
   return url.origin;
 }
 
+export function validateQaBrowserCaptureUrl(value) {
+  let url;
+  try { url = new URL(value); } catch { throw configError("VISUAL_CAPTURE_BASE_URL"); }
+  if (!LOOPBACKS.has(url.hostname.toLowerCase()) || !["http:", "https:"].includes(url.protocol) || !url.port ||
+      url.username || url.password || url.pathname !== "/" || url.search || url.hash || value.trim() !== value) {
+    throw configError("VISUAL_CAPTURE_BASE_URL");
+  }
+  return url.origin;
+}
+
 function validateDatabaseUrl(value) {
   let url;
   try { url = new URL(value); } catch { throw configError("QA_DATABASE_URL"); }
@@ -459,7 +469,9 @@ export async function withQaRun(options, callback) {
       if (!loginCsrf || !cookies.some(({ name }) => name === "ascent_session")) throw new Error("QA login did not return the expected session cookies.");
       return { cookies, csrf: loginCsrf };
     },
-    async installBrowserGuard(page) {
+    async installBrowserGuard(page, { captureBaseUrl = null } = {}) {
+      const captureOrigin = captureBaseUrl ? validateQaBrowserCaptureUrl(captureBaseUrl) : null;
+      const qaOrigin = new URL(config.appBaseUrl).origin;
       browserPages.add(page);
       page.once("close", () => browserPages.delete(page));
       await page.setBypassServiceWorker(true);
@@ -480,7 +492,9 @@ export async function withQaRun(options, callback) {
             return;
           }
           const redirectCount = request.redirectChain().length;
-          if (url.origin !== new URL(config.appBaseUrl).origin || redirectCount > 0) {
+          const isQaOrigin = url.origin === qaOrigin;
+          const isCaptureOrigin = captureOrigin !== null && url.origin === captureOrigin;
+          if ((!isQaOrigin && !isCaptureOrigin) || redirectCount > 0) {
             const reason = url.origin !== new URL(config.appBaseUrl).origin
               ? `origin=${url.origin}; protocol=${url.protocol}`
               : `redirects=${redirectCount}`;
@@ -489,6 +503,10 @@ export async function withQaRun(options, callback) {
               : "";
             guardErrors.push(`Browser request blocked because it left the attested origin or followed a redirect (${reason}${dataType}).`);
             await request.abort("blockedbyclient");
+            return;
+          }
+          if (isCaptureOrigin && !isQaOrigin) {
+            if (!customInterception) await request.continue();
             return;
           }
           const method = request.method().toUpperCase();

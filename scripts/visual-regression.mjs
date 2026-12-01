@@ -8,12 +8,13 @@ import path from "node:path";
 import puppeteer from "puppeteer-core";
 import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
-import { ensureTemporaryOnboarding, parseQaArgs, withQaRun } from "./qa-isolation.mjs";
+import { ensureTemporaryOnboarding, parseQaArgs, validateQaBrowserCaptureUrl, withQaRun } from "./qa-isolation.mjs";
 import { captureReadyVisualPage, installVisualPageOverrides } from "./visual-capture.mjs";
 
 const invocation = parseQaArgs();
 const options = invocation.values;
 const base = invocation.config.appBaseUrl;
+const captureBase = process.env.VISUAL_CAPTURE_BASE_URL ? validateQaBrowserCaptureUrl(process.env.VISUAL_CAPTURE_BASE_URL) : base;
 const update = options.update ?? false;
 const chrome = process.env.CHROME_PATH ?? "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const PAGES = ["/today", "/map", "/arena", "/review", "/settings"];
@@ -61,6 +62,8 @@ const manifest = {
     architecture: os.arch(),
     node: process.version,
     browser: null,
+    applicationOrigin: new URL(captureBase).origin,
+    applicationMode: captureBase === base ? "qa-isolated-app" : "disposable-pr-build",
     locale: "en-US",
     timezone: "Asia/Tehran",
     viewport: { width: 1280, height: 900, deviceScaleFactor: 1 },
@@ -116,7 +119,7 @@ try {
     });
     manifest.capture.browser = await browser.version();
     const page = await browser.newPage();
-    await qaRun.installBrowserGuard(page);
+    await qaRun.installBrowserGuard(page, captureBase === base ? {} : { captureBaseUrl: captureBase });
     await page.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
     await page.emulateTimezone("Asia/Tehran");
     const localeSession = await page.target().createCDPSession();
@@ -149,7 +152,7 @@ try {
             fs.copyFileSync(baselinePath, evidencePaths.baseline);
           }
 
-          const response = await page.goto(base + route, { waitUntil: "domcontentloaded", timeout: 30_000 });
+          const response = await page.goto(captureBase + route, { waitUntil: "domcontentloaded", timeout: 30_000 });
           if (!response || !response.ok()) throw new Error(route + " navigation failed.");
           const captured = await captureReadyVisualPage(page, theme + " " + route);
           const shotBuffer = captured.buffer;

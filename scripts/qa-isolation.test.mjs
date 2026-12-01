@@ -203,6 +203,80 @@ function mutatingRequests(fetchImpl) {
   return fetchImpl.requests.filter(({ method }) => !["GET", "HEAD"].includes(method));
 }
 
+function guardPage() {
+  const handlers = new Map();
+  return {
+    async setBypassServiceWorker() {},
+    async setRequestInterception() {},
+    once(event, handler) { if (event === "close") handlers.set("close", handler); },
+    on(event, handler) { handlers.set(event, handler); },
+    async dispatchRequest(request) { await handlers.get("request")(request); },
+    close() { handlers.get("close")?.(); },
+  };
+}
+
+function guardRequest(url, redirects = []) {
+  let headers = { accept: "text/html" };
+  let continued = false;
+  let abortReason = null;
+  return {
+    url: () => url,
+    resourceType: () => "document",
+    redirectChain: () => redirects,
+    method: () => "GET",
+    headers: () => headers,
+    async continue(overrides = {}) { continued = true; headers = overrides.headers ?? headers; },
+    async abort(reason) { abortReason = reason; },
+    result() { return { headers, continued, abortReason }; },
+  };
+}
+
+describe("QA visual capture origin guard", () => {
+  it("keeps QA proofs scoped to the attested app while allowing the explicit disposable capture app", async () => {
+    await withQaRun({ env: qaEnv(), poolFactory: () => fixturePool(), fetchImpl: appFetch() }, async (run) => {
+      const page = guardPage();
+      await run.installBrowserGuard(page, { captureBaseUrl: "http://127.0.0.1:3102" });
+      const captureRequest = guardRequest("http://127.0.0.1:3102/today");
+      await page.dispatchRequest(captureRequest);
+      expect(captureRequest.result().continued).toBe(true);
+      expect(captureRequest.result().headers).not.toHaveProperty("x-ascent-qa-run-id");
+      const qaRequest = guardRequest("http://127.0.0.1:3198/today");
+      await page.dispatchRequest(qaRequest);
+      expect(qaRequest.result().headers["x-ascent-qa-run-id"]).toBe(RUN_ID);
+      expect(qaRequest.result().headers["x-ascent-qa-client-proof"]).toMatch(/^[a-f0-9]{64}$/);
+      await run.checkBrowserGuards();
+      page.close();
+    });
+  });
+
+  it.each([
+    ["external host", "https://example.com:3102"],
+    ["ambiguous path", "http://127.0.0.1:3102/path"],
+  ])("rejects %s as a capture origin", async (_label, captureBaseUrl) => {
+    await expect(withQaRun({ env: qaEnv(), poolFactory: () => fixturePool(), fetchImpl: appFetch() }, async (run) => {
+      await run.installBrowserGuard(guardPage(), { captureBaseUrl });
+    })).rejects.toThrow(/VISUAL_CAPTURE_BASE_URL/);
+  });
+
+  it("still blocks unconfigured origins and redirected capture requests", async () => {
+    await withQaRun({ env: qaEnv(), poolFactory: () => fixturePool(), fetchImpl: appFetch() }, async (run) => {
+      const page = guardPage();
+      await run.installBrowserGuard(page, { captureBaseUrl: "http://127.0.0.1:3102" });
+      const external = guardRequest("https://example.com/outside");
+      const otherPort = guardRequest("http://127.0.0.1:3104/today");
+      const redirected = guardRequest("http://127.0.0.1:3102/today", [{ url: "http://127.0.0.1:3101/today" }]);
+      await page.dispatchRequest(external);
+      await page.dispatchRequest(otherPort);
+      await page.dispatchRequest(redirected);
+      expect(external.result().abortReason).toBe("blockedbyclient");
+      expect(otherPort.result().abortReason).toBe("blockedbyclient");
+      expect(redirected.result().abortReason).toBe("blockedbyclient");
+      await expect(run.checkBrowserGuards()).rejects.toThrow(/Browser request guard rejected/);
+      page.close();
+    });
+  });
+});
+
 describe("QA isolation preflight", () => {
   it("requires an explicit app URL before opening the database or contacting HTTP", async () => {
     let opened = 0;
