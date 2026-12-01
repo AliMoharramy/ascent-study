@@ -233,8 +233,8 @@ jobs:
           docker exec visual-seed-db pg_dump -U visual -d ascent --no-owner --no-acl > "$RUNNER_TEMP/visual-fixture.sql"
           echo "VISUAL_FIXTURE_SHA256=$(sha256sum "$RUNNER_TEMP/visual-fixture.sql" | cut -d' ' -f1)" >> "$GITHUB_ENV"
 
-          docker network create --internal visual-main-net
-          docker network create --internal visual-pr-net
+          docker network create --opt com.docker.network.bridge.enable_ip_masquerade=false visual-main-net
+          docker network create --opt com.docker.network.bridge.enable_ip_masquerade=false visual-pr-net
           docker run -d --name visual-main-db --network visual-main-net \
             -e POSTGRES_USER=visual -e POSTGRES_PASSWORD=visual-only-not-prod -e POSTGRES_DB=ascent \
             --health-cmd='pg_isready -U visual -d ascent' --health-interval=2s --health-retries=30 postgres:17-alpine
