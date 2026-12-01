@@ -3,6 +3,8 @@ if (!fixedNow) throw new Error("VISUAL_FIXED_NOW must be set for disposable visu
 const fixedTimestamp = Date.parse(fixedNow);
 if (!Number.isFinite(fixedTimestamp)) throw new Error("VISUAL_FIXED_NOW must be a valid timestamp.");
 
+const fs = process.getBuiltinModule("node:fs");
+
 function activateVisualClock() {
   const NativeDate = globalThis.Date;
   const VisualFixedDate = new Proxy(NativeDate, {
@@ -17,14 +19,13 @@ function activateVisualClock() {
   globalThis.Date = VisualFixedDate;
 
   const readyPath = process.env.VISUAL_CLOCK_READY_FILE;
-  if (readyPath) require("node:fs").writeFileSync(readyPath, "ready\n", { mode: 0o600 });
+  if (readyPath) fs.writeFileSync(readyPath, "ready\n", { mode: 0o600 });
 }
 
 const activationPath = process.env.VISUAL_CLOCK_ACTIVATE_FILE;
 if (!activationPath) {
   activateVisualClock();
 } else {
-  const fs = require("node:fs");
   if (fs.existsSync(activationPath)) {
     activateVisualClock();
   } else {
