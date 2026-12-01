@@ -28,6 +28,18 @@ const MAX_DIFF_RATIO = 0.005;
 const PAGES = ["/today", "/map", "/arena", "/review", "/settings"];
 const THEMES = ["night", "cream"];
 const NAMES = THEMES.flatMap((theme) => PAGES.map((route) => theme + route.replaceAll("/", "-") + ".png"));
+const BASELINE_REVIEW = {
+  "night-today.png": { classification: "APPROVED_HISTORICAL_UI_CHANGE", region: "The full Today page: the V1 headline/content is replaced by the Today V2 overview, focus, and agenda cards.", reason: "Approved base and PR show the same accepted Today V2 redesign; the committed image is the older V1 page.", proposal: "Propose this current capture as a replacement after reviewer approval." },
+  "cream-today.png": { classification: "APPROVED_HISTORICAL_UI_CHANGE", region: "The full Today page: the V1 headline/content is replaced by the Today V2 overview, focus, and agenda cards.", reason: "Approved base and PR show the same accepted Today V2 redesign; the committed image is the older V1 page.", proposal: "Propose this current capture as a replacement after reviewer approval." },
+  "night-map.png": { classification: "FIXTURE_STATE_DIFFERENCE", region: "Day/progress header and cleared-node progress badges.", reason: "Current synthetic data shows day 12/167 and three cleared nodes; the old image shows day 6/175 with no cleared nodes. Main and PR match.", proposal: "Propose the current capture only if this synthetic demo fixture is approved as the canonical baseline state." },
+  "cream-map.png": { classification: "FIXTURE_STATE_DIFFERENCE", region: "Day/progress header and cleared-node progress badges.", reason: "Current synthetic data shows day 12/167 and three cleared nodes; the old image shows day 6/175 with no cleared nodes. Main and PR match.", proposal: "Propose the current capture only if this synthetic demo fixture is approved as the canonical baseline state." },
+  "night-arena.png": { classification: "FIXTURE_STATE_DIFFERENCE", region: "Day/week status, duel and boss counters, reward balance, and weekly duel summary.", reason: "Current synthetic data has a settled week-two duel and different progress from the old day-six fixture. Main and PR agree after identical disposable arena warm-up.", proposal: "Propose the normalized post-settlement capture only if this synthetic demo fixture is approved as the canonical baseline state." },
+  "cream-arena.png": { classification: "FIXTURE_STATE_DIFFERENCE", region: "Day/week status, duel and boss counters, reward balance, and weekly duel summary.", reason: "Current synthetic data has a settled week-two duel and different progress from the old day-six fixture. Main and PR agree after identical disposable arena warm-up.", proposal: "Propose the normalized post-settlement capture only if this synthetic demo fixture is approved as the canonical baseline state." },
+  "night-review.png": { classification: "FIXTURE_STATE_DIFFERENCE", region: "Review queue, active quest card, preparation checklist, and target progress.", reason: "The current synthetic fixture shows a discrete-math quest, phone/desk prep, and 50/120 progress; the old image shows a different quest, bag/water prep, and 0/120. Main and PR match.", proposal: "Propose this current capture only if this synthetic demo fixture is approved as the canonical baseline state." },
+  "cream-review.png": { classification: "FIXTURE_STATE_DIFFERENCE", region: "Review queue, active quest card, preparation checklist, and target progress.", reason: "The current synthetic fixture shows a discrete-math quest, phone/desk prep, and 50/120 progress; the old image shows a different quest, bag/water prep, and 0/120. Main and PR match.", proposal: "Propose this current capture only if this synthetic demo fixture is approved as the canonical baseline state." },
+  "night-settings.png": { classification: "APPROVED_HISTORICAL_UI_CHANGE", region: "Nightly backup/restore guidance and Move all data archive format and actions.", reason: "Current approved base and PR show encrypted backup guidance and verified JSON archive controls; the old image shows older backup and .db transfer copy.", proposal: "Propose this current capture as a replacement after reviewer approval of the backup and transfer copy." },
+  "cream-settings.png": { classification: "APPROVED_HISTORICAL_UI_CHANGE", region: "Nightly backup/restore guidance and Move all data archive format and actions.", reason: "Current approved base and PR show encrypted backup guidance and verified JSON archive controls; the old image shows older backup and .db transfer copy.", proposal: "Propose this current capture as a replacement after reviewer approval of the backup and transfer copy." },
+};
 const manifest = {
   schemaVersion: 1,
   comparedCommits: { approvedBase: BASE_SHA, prHead: HEAD_SHA, baselineSource: "852e7980773aa9817dd14aa9af54aae4f635388c" },
@@ -155,6 +167,15 @@ async function setTheme(base, session, theme) {
   if (!response.ok) throw new Error("Could not set " + theme + " theme (HTTP " + response.status + ").");
 }
 
+async function warmUpArena(base, session, revision) {
+  const response = await fetch(new URL("/arena", base.origin), {
+    headers: { cookie: session.cookieHeader },
+    redirect: "error",
+  });
+  if (!response.ok) throw new Error(revision + " synthetic arena fixture warm-up failed (HTTP " + response.status + ").");
+  return { revision: revision, status: response.status };
+}
+
 async function waitForStableRenderedPixels(page, label) {
   let previous = null;
   for (let sample = 1; sample <= 8; sample += 1) {
@@ -279,11 +300,11 @@ function writeReport() {
   html += "<style>body{font:15px system-ui;margin:24px;background:#111827;color:#e5e7eb}h1,h2{color:#fff}table{border-collapse:collapse;width:100%;margin-bottom:20px}td,th{border:1px solid #475569;padding:8px;vertical-align:top}img{max-width:100%;height:auto;background:#fff}.grid{display:grid;grid-template-columns:repeat(3,minmax(240px,1fr));gap:12px}figure{margin:0}figcaption{font-weight:600;margin:6px 0}.unresolved{color:#fbbf24}</style>";
   html += "<h1>A0.1-R1 visual baseline evidence</h1>";
   html += "<p>Base " + htmlEscape(BASE_SHA) + " · PR " + htmlEscape(HEAD_SHA) + " · Baseline source 852e7980773aa9817dd14aa9af54aae4f635388c</p>";
-  html += "<table><thead><tr><th>Image</th><th>Baseline → main</th><th>Baseline → PR</th><th>Main → PR</th><th>Classification</th><th>Reason</th></tr></thead><tbody>";
+  html += "<table><thead><tr><th>Image</th><th>Baseline → main</th><th>Baseline → PR</th><th>Main → PR</th><th>Classification</th><th>Affected region</th><th>Reason</th><th>Baseline proposal</th></tr></thead><tbody>";
   for (const entry of manifest.comparisons) {
     html += "<tr><td>" + htmlEscape(entry.name) + "</td><td>" + htmlEscape(formatRatio(entry.baselineToMain?.ratio)) +
       "</td><td>" + htmlEscape(formatRatio(entry.baselineToPr?.ratio)) + "</td><td>" + htmlEscape(formatRatio(entry.mainToPr?.ratio)) +
-      "</td><td class=\"unresolved\">" + htmlEscape(entry.classification ?? "CAPTURE_INCOMPLETE") + "</td><td>" + htmlEscape(entry.reason ?? "") + "</td></tr>";
+      "</td><td class=\"unresolved\">" + htmlEscape(entry.classification ?? "CAPTURE_INCOMPLETE") + "</td><td>" + htmlEscape(entry.affectedRegion ?? "") + "</td><td>" + htmlEscape(entry.reason ?? "") + "</td><td>" + htmlEscape(entry.baselineProposal ?? "") + "</td></tr>";
   }
   html += "</tbody></table>";
   for (const entry of manifest.comparisons) {
@@ -353,6 +374,15 @@ try {
     main: await signIn(mainBase),
     pr: await signIn(prBase),
   };
+  const arenaWarmups = await Promise.all([
+    warmUpArena(mainBase, sessions.main, "main"),
+    warmUpArena(prBase, sessions.pr, "pr"),
+  ]);
+  manifest.fixturePreparation = {
+    route: "GET /arena",
+    reason: "Settle the seeded week-two duel once on each independently cloned synthetic database before repeated captures.",
+    results: arenaWarmups,
+  };
   const captures = { main: {}, pr: {} };
   for (const revision of ["main", "pr"]) {
     const base = revision === "main" ? mainBase : prBase;
@@ -383,29 +413,38 @@ try {
       prRepeat: compareFiles("pr-repeat", prFirst, captures.pr[name][2], "diff/pr-repeat/" + name),
     };
     const repeatedDrift = (comparisons.mainRepeat.ratio ?? 1) > 0 || (comparisons.prRepeat.ratio ?? 1) > 0;
-    const expectedTodayChange = name.includes("today") && (
-      (comparisons.mainToPr.ratio ?? 1) > MAX_DIFF_RATIO ||
-      ((comparisons.baselineToMain.ratio ?? 1) > MAX_DIFF_RATIO && (comparisons.mainToPr.ratio ?? 1) <= MAX_DIFF_RATIO)
-    );
+    const baselineReview = BASELINE_REVIEW[name];
     let classification = null;
     let reason = "The baseline and both current revisions agree within the existing visual acceptance threshold.";
+    let affectedRegion = null;
+    let baselineProposal = "No replacement is required; the comparison is within the existing threshold.";
     if (repeatedDrift) {
       classification = "CAPTURE_ENVIRONMENT_DIFFERENCE";
       reason = "Repeated capture under the same frozen fixture changed pixels; capture stability is not established.";
+      affectedRegion = baselineReview?.region ?? "The compared viewport; inspect the repeat-difference image.";
+      baselineProposal = "Do not replace until capture stability is established.";
       regressions.push(name + " is not reproducible");
-    } else if (expectedTodayChange) {
-      classification = "APPROVED_HISTORICAL_UI_CHANGE";
-      reason = "The controlled main-versus-PR capture shows the already approved Today V2 redesign; compare the paired screenshots and diff.";
     } else if ((comparisons.mainToPr.ratio ?? 1) > MAX_DIFF_RATIO) {
       classification = "ACTUAL_PR_REGRESSION";
-      reason = "Main and PR differ above the existing limit on a page outside the accepted Today V2 redesign.";
+      reason = "Main and PR differ above the existing 0.5% acceptance limit.";
+      affectedRegion = baselineReview?.region ?? "Main-versus-PR changed regions are shown in the paired diff.";
+      baselineProposal = "Do not replace; investigate the PR-only difference.";
       regressions.push(name + " differs from main");
     } else if ((comparisons.baselineToMain.ratio ?? 1) > MAX_DIFF_RATIO ||
                (comparisons.baselineToPr.ratio ?? 1) > MAX_DIFF_RATIO ||
                !comparisons.mainToPr.dimensionsMatch) {
-      classification = "UNRESOLVED";
-      reason = "The historical baseline differs while current main and PR agree; the original capture fixture or environment is not recorded, so the cause cannot be attributed safely.";
-      unresolved += 1;
+      if (baselineReview) {
+        classification = baselineReview.classification;
+        reason = baselineReview.reason;
+        affectedRegion = baselineReview.region;
+        baselineProposal = baselineReview.proposal;
+      } else {
+        classification = "UNRESOLVED";
+        reason = "The historical baseline differs while current main and PR agree; visual review has not attributed the cause.";
+        affectedRegion = "Inspect the baseline, current captures, and per-pixel diff.";
+        baselineProposal = "No replacement proposed pending review.";
+        unresolved += 1;
+      }
     }
     const entry = {
       name: name,
@@ -418,7 +457,9 @@ try {
       prRepeat: captures.pr[name][2],
       ...comparisons,
       classification: classification,
+      affectedRegion: affectedRegion,
       reason: reason,
+      baselineProposal: baselineProposal,
     };
     manifest.comparisons.push(entry);
   }
@@ -428,7 +469,8 @@ try {
     imageCount: manifest.comparisons.length,
     unresolvedCount: unresolved,
     regressions: regressions,
-    baselineReplacementsProposed: manifest.comparisons.filter((entry) => entry.classification === "APPROVED_HISTORICAL_UI_CHANGE").map((entry) => entry.name),
+    baselineReplacementsProposed: manifest.comparisons.filter((entry) => ["APPROVED_HISTORICAL_UI_CHANGE", "FIXTURE_STATE_DIFFERENCE"].includes(entry.classification)).map((entry) => ({ name: entry.name, classification: entry.classification, proposal: entry.baselineProposal })),
+    baselineApprovalRequired: true,
     baselinesModified: false,
   };
 } catch (error) {
