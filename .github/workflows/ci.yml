@@ -295,8 +295,9 @@ jobs:
           wait_for_app() {
             local name="$1"
             local base_url="$2"
-            for attempt in $(seq 1 60); do
-              if curl --silent --fail --output /dev/null "$base_url/healthz"; then
+            local deadline=$((SECONDS + 120))
+            while (( SECONDS < deadline )); do
+              if curl --silent --fail --connect-timeout 2 --max-time 4 --output /dev/null "$base_url/healthz"; then
                 echo "$name is healthy"
                 return 0
               fi
