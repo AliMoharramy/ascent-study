@@ -208,6 +208,7 @@ jobs:
           test "$(git -C pr rev-parse HEAD)" = "$VISUAL_HEAD_SHA"
           docker build -t visual-main:app main
           docker build -t visual-pr:app pr
+          docker build --target tools -t visual-pr:tools pr
       - name: Create cloned disposable canonical fixtures and QA marker
         working-directory: pr
         env:
@@ -289,7 +290,7 @@ jobs:
             -e QA_ISOLATION_ENABLED=true -e QA_EXPECTED_ENVIRONMENT_ID="$QA_EXPECTED_ENVIRONMENT_ID" \
             -e QA_APP_INSTANCE_ID="$QA_APP_INSTANCE_ID" -e QA_ATTESTATION_KEY="$QA_ATTESTATION_KEY" \
             -e QA_USERNAME="$QA_USERNAME" -e QA_LOG_GATE_DENIALS=true \
-            -v "$GITHUB_WORKSPACE/pr/scripts/visual-clock.cjs:/tmp/visual-clock.cjs:ro" visual-pr:app
+            -v "$GITHUB_WORKSPACE/pr/scripts/visual-clock.cjs:/tmp/visual-clock.cjs:ro" visual-pr:tools node_modules/.bin/next dev -p 3000 -H 0.0.0.0
 
           wait_for_app() {
             local name="$1"
