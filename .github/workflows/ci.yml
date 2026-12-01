@@ -281,8 +281,14 @@ jobs:
             {
               echo "Startup failure for $name at $base_url/healthz"
               docker inspect --format='{{json .State}}' "$name" 2>&1 || true
+              echo "Published host port:"
+              docker port "$name" 3000/tcp 2>&1 || true
+              echo "Container-local health probe:"
+              docker exec "$name" node -e 'fetch("http://127.0.0.1:3000/healthz").then(async (response) => { console.log("HTTP " + response.status + ": " + await response.text()); if (!response.ok) process.exitCode = 1; }).catch((error) => { console.error(error?.stack ?? error); process.exitCode = 1; })' 2>&1 || true
               docker logs "$name" 2>&1 | sed -e 's/visual-only-not-prod/[redacted]/g' -e 's/demo-password-123/[redacted]/g' || true
             } > "$VISUAL_EVIDENCE_DIR/diagnostics/$name.log"
+            sed -E -e 's#(postgres(ql)?://[^:/[:space:]]+):[^@/[:space:]]+@#\\1:[redacted]@#g' \\
+              -e 's/demo-password-123/[redacted]/g' "$VISUAL_EVIDENCE_DIR/diagnostics/$name.log" >&2
             printf '{"schemaVersion":1,"comparedCommits":{"approvedBase":"%s","prHead":"%s","baselineSource":"852e7980773aa9817dd14aa9af54aae4f635388c"},"fixture":{"id":"demo-seed-mulberry32-1405","sha256":"%s","fixedNow":"%s"},"capture":{"status":"app-startup-failed","os":"%s","node":"%s","chromePath":"pinned Chromium"}}\n' \
               "$VISUAL_BASE_SHA" "$VISUAL_HEAD_SHA" "$VISUAL_FIXTURE_SHA256" "$VISUAL_FIXED_NOW" "$RUNNER_OS" "$(node --version)" \
               > "$VISUAL_EVIDENCE_DIR/manifest.json"
