@@ -43,6 +43,7 @@ const manifest = {
   comparedCommits: {
     base: process.env.VISUAL_BASE_SHA ?? null,
     head: process.env.VISUAL_HEAD_SHA ?? null,
+    testedCheckout: process.env.VISUAL_CHECKOUT_SHA ?? process.env.VISUAL_HEAD_SHA ?? null,
     baselineSource: BASELINE_COMMIT,
   },
   capture: {

@@ -94,7 +94,8 @@ jobs:
           QA_USERNAME: qa-ci-smoke
           VISUAL_EVIDENCE_DIR: ${{ runner.temp }}/visual-regression-evidence
           VISUAL_BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-          VISUAL_HEAD_SHA: ${{ github.sha }}
+          VISUAL_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          VISUAL_CHECKOUT_SHA: ${{ github.sha }}
           VISUAL_BASELINE_SHA: 852e7980773aa9817dd14aa9af54aae4f635388c
         run: |
           set -euo pipefail
