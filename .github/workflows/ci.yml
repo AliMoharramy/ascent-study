@@ -253,6 +253,22 @@ jobs:
           docker exec -i visual-main-db psql -v ON_ERROR_STOP=1 -U visual -d ascent < "$RUNNER_TEMP/visual-fixture.sql"
           docker exec -i visual-pr-db psql -v ON_ERROR_STOP=1 -U visual -d ascent < "$RUNNER_TEMP/visual-fixture.sql"
 
+          wait_for_published_database() {
+            local label="$1"
+            local url="$2"
+            for attempt in $(seq 1 30); do
+              if QA_DATABASE_PROBE_URL="$url" node --input-type=module -e 'import { Pool } from "pg"; const pool = new Pool({ connectionString: process.env.QA_DATABASE_PROBE_URL, max: 1, connectionTimeoutMillis: 1000 }); try { await pool.query("SELECT 1"); } finally { await pool.end(); }' >/dev/null 2>&1; then
+                echo "$label published PostgreSQL port is ready"
+                return 0
+              fi
+              sleep 1
+            done
+            echo "$label published PostgreSQL port did not accept an authenticated query" >&2
+            return 1
+          }
+          wait_for_published_database visual-main postgresql://visual:visual-only-not-prod@127.0.0.1:55438/ascent
+          wait_for_published_database visual-pr postgresql://visual:visual-only-not-prod@127.0.0.1:55437/ascent
+
           QA_MAIN_ENVIRONMENT_ID="$(cat /proc/sys/kernel/random/uuid)"
           QA_PR_ENVIRONMENT_ID="$(cat /proc/sys/kernel/random/uuid)"
           QA_MAIN_APP_INSTANCE_ID="$(cat /proc/sys/kernel/random/uuid)"
