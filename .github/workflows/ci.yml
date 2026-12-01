@@ -165,11 +165,11 @@ jobs:
       VISUAL_PR_URL: http://127.0.0.1:3102
       VISUAL_QA_URL: http://127.0.0.1:3103
       VISUAL_FIXTURE_ID: demo-seed-mulberry32-1405
-      VISUAL_DEMO_USERNAME: qa-visual
+      VISUAL_DEMO_USERNAME: demo
       VISUAL_DEMO_PASSWORD: demo-password-123
-      VISUAL_ACCOUNT_USERNAME: qa-visual
+      VISUAL_ACCOUNT_USERNAME: demo
       VISUAL_ACCOUNT_PASSWORD: demo-password-123
-      QA_USERNAME: qa-visual
+      QA_USERNAME: demo
       QA_PASSWORD: demo-password-123
       TZ: Asia/Tehran
       LANG: en_US.UTF-8
@@ -286,6 +286,10 @@ jobs:
           docker run -d --name visual-pr-qa-app --network visual-pr-net -p 127.0.0.1:3103:3000 \
             -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent \
             -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
+            -e VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW" \
+            -e VISUAL_CLOCK_ACTIVATE_FILE=/tmp/visual-clock.activate \
+            -e VISUAL_CLOCK_READY_FILE=/tmp/visual-clock.ready \
+            -e NODE_OPTIONS=--require=/tmp/visual-clock.cjs \
             -e QA_ISOLATION_ENABLED=true -e QA_EXPECTED_ENVIRONMENT_ID="$QA_EXPECTED_ENVIRONMENT_ID" \
             -e QA_APP_INSTANCE_ID="$QA_APP_INSTANCE_ID" -e QA_ATTESTATION_KEY="$QA_ATTESTATION_KEY" \
             -e QA_USERNAME="$QA_USERNAME" -e QA_LOG_GATE_DENIALS=true \
@@ -310,6 +314,13 @@ jobs:
           wait_for_app visual-main-app "$VISUAL_MAIN_URL"
           wait_for_app visual-pr-app "$VISUAL_PR_URL"
           wait_for_app visual-pr-qa-app "$VISUAL_QA_URL"
+
+          docker exec visual-pr-qa-app touch /tmp/visual-clock.activate
+          for attempt in $(seq 1 100); do
+            if docker exec visual-pr-qa-app test -f /tmp/visual-clock.ready; then break; fi
+            sleep 0.1
+          done
+          docker exec visual-pr-qa-app test -f /tmp/visual-clock.ready
       - name: Capture current base and PR under identical browser conditions
         id: paired_visual
         env:
