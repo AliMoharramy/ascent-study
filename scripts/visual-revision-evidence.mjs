@@ -10,6 +10,8 @@ import { PNG } from "pngjs";
 const OUT = path.resolve(process.env.VISUAL_EVIDENCE_DIR ?? "visual-baseline-reconciliation");
 const BASE_SHA = process.env.VISUAL_BASE_SHA ?? "";
 const HEAD_SHA = process.env.VISUAL_HEAD_SHA ?? "";
+const FIXED_NOW = process.env.VISUAL_FIXED_NOW ?? "";
+const FIXED_NOW_MS = Date.parse(FIXED_NOW);
 const APPROVED_BASE_SHA = "99ad72ed147d59cf1264988cdb47bec81b6a7cff";
 const BASE_URLS = {
   main: process.env.VISUAL_MAIN_URL ?? "",
@@ -153,6 +155,30 @@ async function setTheme(base, session, theme) {
   if (!response.ok) throw new Error("Could not set " + theme + " theme (HTTP " + response.status + ").");
 }
 
+async function waitForStableRenderedPixels(page, label) {
+  let previous = null;
+  for (let sample = 1; sample <= 8; sample += 1) {
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const buffer = await page.screenshot({ type: "png" });
+    const current = PNG.sync.read(buffer);
+    if (previous) {
+      if (current.width !== previous.width || current.height !== previous.height) {
+        throw new Error(label + " changed screenshot dimensions while rendering.");
+      }
+      const diff = new PNG({ width: current.width, height: current.height });
+      const changed = pixelmatch(previous.data, current.data, diff.data, current.width, current.height, {
+        threshold: 0,
+        includeAA: true,
+      });
+      if (changed === 0) {
+        return { buffer: buffer, stableSamples: 2, sampleCount: sample };
+      }
+    }
+    previous = current;
+  }
+  throw new Error(label + " rendered pixels did not stabilize after 8 samples.");
+}
+
 async function capture(browser, revision, attempt, base, session, route, theme) {
   const name = theme + route.replaceAll("/", "-") + ".png";
   const page = await browser.newPage();
@@ -182,6 +208,16 @@ async function capture(browser, revision, attempt, base, session, route, theme) 
   await localeSession.send("Emulation.setLocaleOverride", { locale: LOCALE });
   await page.setExtraHTTPHeaders({ "Accept-Language": "en-US,en;q=0.9" });
   await page.setCookie(...session.cookies);
+  await page.evaluateOnNewDocument((fixedNowMs) => {
+    const NativeDate = Date;
+    class FixedDate extends NativeDate {
+      constructor(...args) {
+        super(...(args.length === 0 ? [fixedNowMs] : args));
+      }
+      static now() { return fixedNowMs; }
+    }
+    Object.defineProperty(globalThis, "Date", { configurable: true, writable: true, value: FixedDate });
+  }, FIXED_NOW_MS);
   await page.evaluateOnNewDocument(() => {
     const style = document.createElement("style");
     style.textContent = "*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}";
@@ -189,14 +225,6 @@ async function capture(browser, revision, attempt, base, session, route, theme) 
   });
   const response = await page.goto(new URL(route, origin).href, { waitUntil: "domcontentloaded", timeout: 30_000 });
   if (!response || !response.ok()) throw new Error(revision + " " + route + " navigation failed.");
-  const pageMetadata = await page.evaluate(async () => {
-    await document.fonts.ready;
-    return {
-      faces: [...document.fonts].map((font) => ({ family: font.family, weight: font.weight, style: font.style, status: font.status })),
-      language: navigator.language,
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    };
-  });
   await page.waitForFunction(() => {
     const main = document.querySelector("main");
     const rect = main?.getBoundingClientRect();
@@ -210,9 +238,19 @@ async function capture(browser, revision, attempt, base, session, route, theme) 
       Boolean(document.body?.innerText.trim()) &&
       images.every((image) => image.complete && image.naturalWidth > 0);
   }, { timeout: 30_000 });
+  const pageMetadata = await page.evaluate(async () => {
+    await document.fonts.ready;
+    return {
+      faces: [...document.fonts].map((font) => ({ family: font.family, weight: font.weight, style: font.style, status: font.status })),
+      language: navigator.language,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      fontsReady: document.fonts.status === "loaded",
+      documentReady: document.readyState === "complete",
+    };
+  });
   if (new URL(page.url()).origin !== origin) throw new Error(revision + " browser navigation left its loopback app origin.");
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  const buffer = await page.screenshot({ type: "png" });
+  const stable = await waitForStableRenderedPixels(page, revision + " " + route + " " + theme);
+  const buffer = stable.buffer;
   const folder = attempt === 1 ? "first" : "repeat";
   const relative = writePng("actual/" + revision + "/" + folder + "/" + name, buffer);
   manifest.captures.push({
@@ -225,6 +263,7 @@ async function capture(browser, revision, attempt, base, session, route, theme) 
     fonts: pageMetadata.faces,
     locale: pageMetadata.language,
     timezone: pageMetadata.timezone,
+    renderedReadiness: { documentReady: pageMetadata.documentReady, fontsReady: pageMetadata.fontsReady, stableSamples: stable.stableSamples, sampleCount: stable.sampleCount },
   });
   if (blocked.length) throw new Error(revision + " capture attempted a non-local browser request.");
   await page.close();
@@ -275,6 +314,7 @@ function formatRatio(value) {
 let browser = null;
 let failure = null;
 try {
+  if (!Number.isFinite(FIXED_NOW_MS)) throw new Error("VISUAL_FIXED_NOW must be a valid fixed timestamp.");
   if (BASE_SHA !== APPROVED_BASE_SHA) throw new Error("The pull request base is not the approved base revision.");
   if (!/^[0-9a-f]{40}$/i.test(HEAD_SHA)) throw new Error("The PR head SHA is missing or invalid.");
   if (!CHROME) throw new Error("CHROME_PATH must be set to the pinned Chromium executable.");
