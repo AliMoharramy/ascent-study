@@ -1,0 +1,143 @@
+name: Visual baseline evidence
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visual-baseline-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VISUAL_BASE_SHA: 99ad72ed147d59cf1264988cdb47bec81b6a7cff
+      VISUAL_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      VISUAL_FIXED_NOW: 2026-12-01T06:00:00.000Z
+      VISUAL_POSTGRES_IMAGE: postgres:17-alpine
+      VISUAL_MAIN_URL: http://127.0.0.1:3101
+      VISUAL_PR_URL: http://127.0.0.1:3102
+      VISUAL_ACCOUNT_USERNAME: demo
+      VISUAL_ACCOUNT_PASSWORD: demo-password-123
+      VISUAL_EVIDENCE_DIR: ${{ runner.temp }}/visual-baseline-reconciliation
+      TZ: Asia/Tehran
+    steps:
+      - name: Check out the exact PR revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+      - name: Check out the approved base revision
+        uses: actions/checkout@v7
+        with:
+          ref: 99ad72ed147d59cf1264988cdb47bec81b6a7cff
+          path: main
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pr/package-lock.json
+      - name: Install PR capture dependencies
+        working-directory: pr
+        run: npm ci --no-audit --no-fund
+      - name: Install pinned Chromium
+        id: chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: 131.0.6778.204
+          install-dependencies: true
+      - name: Build both revisions
+        run: |
+          set -euo pipefail
+          test "$(git -C main rev-parse HEAD)" = "$VISUAL_BASE_SHA"
+          test "$(git -C pr rev-parse HEAD)" = "$VISUAL_HEAD_SHA"
+          docker build -t visual-main:app main
+          docker build -t visual-pr:app pr
+      - name: Create cloned disposable demo fixtures
+        working-directory: pr
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/pr/scripts/visual-clock.cjs
+        run: |
+          set -euo pipefail
+          docker network create visual-seed-net
+          docker run -d --name visual-seed-db --network visual-seed-net -p 127.0.0.1:55436:5432 \
+            -e POSTGRES_USER=visual -e POSTGRES_PASSWORD=visual-only-not-prod -e POSTGRES_DB=ascent \
+            --health-cmd='pg_isready -U visual -d ascent' --health-interval=2s --health-retries=30 postgres:17-alpine
+          for attempt in $(seq 1 60); do
+            if docker exec visual-seed-db pg_isready -U visual -d ascent; then break; fi
+            sleep 2
+          done
+          docker exec visual-seed-db pg_isready -U visual -d ascent
+          export TZ=Asia/Tehran
+          export VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW"
+          export DIRECT_DATABASE_URL=postgresql://visual:visual-only-not-prod@127.0.0.1:55436/ascent
+          export DATABASE_URL="$DIRECT_DATABASE_URL"
+          npm run db:migrate
+          npm run db:seed
+          npm run demo:seed
+          docker exec visual-seed-db pg_dump -U visual -d ascent --no-owner --no-acl > "$RUNNER_TEMP/visual-fixture.sql"
+          echo "VISUAL_FIXTURE_SHA256=$(sha256sum "$RUNNER_TEMP/visual-fixture.sql" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+          docker network create --internal visual-main-net
+          docker network create --internal visual-pr-net
+          docker run -d --name visual-main-db --network visual-main-net \
+            -e POSTGRES_USER=visual -e POSTGRES_PASSWORD=visual-only-not-prod -e POSTGRES_DB=ascent \
+            --health-cmd='pg_isready -U visual -d ascent' --health-interval=2s --health-retries=30 postgres:17-alpine
+          docker run -d --name visual-pr-db --network visual-pr-net \
+            -e POSTGRES_USER=visual -e POSTGRES_PASSWORD=visual-only-not-prod -e POSTGRES_DB=ascent \
+            --health-cmd='pg_isready -U visual -d ascent' --health-interval=2s --health-retries=30 postgres:17-alpine
+          for attempt in $(seq 1 60); do
+            if docker exec visual-main-db pg_isready -U visual -d ascent && docker exec visual-pr-db pg_isready -U visual -d ascent; then break; fi
+            sleep 2
+          done
+          docker exec visual-main-db pg_isready -U visual -d ascent
+          docker exec visual-pr-db pg_isready -U visual -d ascent
+          docker exec -i visual-main-db psql -v ON_ERROR_STOP=1 -U visual -d ascent < "$RUNNER_TEMP/visual-fixture.sql"
+          docker exec -i visual-pr-db psql -v ON_ERROR_STOP=1 -U visual -d ascent < "$RUNNER_TEMP/visual-fixture.sql"
+          docker rm -f visual-seed-db
+          docker network rm visual-seed-net
+      - name: Capture main and PR twice under identical browser conditions
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: |
+          set -euo pipefail
+          docker run -d --name visual-main-app --network visual-main-net -p 127.0.0.1:3101:3000 \
+            -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-main-db/ascent \
+            -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
+            -e VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW" -e NODE_OPTIONS=--require=/tmp/visual-clock.cjs \
+            -v "$GITHUB_WORKSPACE/pr/scripts/visual-clock.cjs:/tmp/visual-clock.cjs:ro" visual-main:app
+          docker run -d --name visual-pr-app --network visual-pr-net -p 127.0.0.1:3102:3000 \
+            -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent \
+            -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
+            -e VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW" -e NODE_OPTIONS=--require=/tmp/visual-clock.cjs \
+            -v "$GITHUB_WORKSPACE/pr/scripts/visual-clock.cjs:/tmp/visual-clock.cjs:ro" visual-pr:app
+          for attempt in $(seq 1 60); do
+            curl -fsS "$VISUAL_MAIN_URL/healthz" && break
+            sleep 2
+          done
+          for attempt in $(seq 1 60); do
+            curl -fsS "$VISUAL_PR_URL/healthz" && break
+            sleep 2
+          done
+          curl -fsS "$VISUAL_MAIN_URL/healthz"
+          curl -fsS "$VISUAL_PR_URL/healthz"
+          cd pr
+          CHROME_PATH="$CHROME_PATH" node scripts/visual-revision-evidence.mjs
+      - name: Upload visual evidence even after capture failure
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-baseline-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/visual-baseline-reconciliation/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
+      - name: Remove disposable visual environments
+        if: always()
+        run: |
+          docker rm -f visual-main-app visual-pr-app visual-main-db visual-pr-db visual-seed-db || true
+          docker network rm visual-main-net visual-pr-net visual-seed-net || true
+          rm -f "$RUNNER_TEMP/visual-fixture.sql"
