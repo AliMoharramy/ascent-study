@@ -1,0 +1,72 @@
+# ADR-A0.2-01 — Bounded Agent runtime
+
+**Status:** Recommended; OD05 needs owner ratification before A1 remote Agent calls.
+**Date:** 2026-12-02
+**Decision scope:** A1 runtime and provider boundary. This ADR does not authorize an Agent feature, production dependency, provider data transfer, migration, or deployment.
+
+## Decision
+
+Use a lightweight, application-owned orchestrator over the existing `remoteCall` provider adapter for A1. The model returns one strict, versioned proposal object per user turn. The server validates it, resolves only allowlisted read data, and executes no tool until the deterministic policy/consent/precondition checks pass. Keep domain adapters in server code; do not attach domain mutations as model-executable callbacks. Do not add the Vercel AI SDK as a production dependency in A1.
+
+For A1, cap a turn at one planner request, eight bounded read resolutions, four independent write actions, one active write run per owner, and 30 seconds total foreground work. Each provider request reserves and settles budget separately through `ai_budget_reservations`. A provider timeout or invalid object produces no executable proposal. These are recommended initial limits, not existing configuration or ratified quotas; OD05/OD08 must be approved before implementation.
+
+No streaming is required in A1. The UI may show persisted states such as “planning” or “saving”, but only a committed domain receipt can produce “saved”. A later UX may stream draft text if streaming stays clearly separate from authorization and receipts.
+
+## Codebase evidence
+
+[`src/server/ai.ts`](../../../src/server/ai.ts#L184) `remoteCall` already supplies the current transport boundary: configurable OpenAI-compatible base URL/model, environment key, timeout, JSON response mode, Zod parsing, budget reservation before fetch, usage settlement or uncertain reservation, and no open database transaction during network I/O. Callers use deterministic local fallbacks. [`src/domain/ai.ts`](../../../src/domain/ai.ts) contains typed output schemas and local deterministic implementations.
+
+The current adapter is not a general agent: it uses `/chat/completions`, sends `system` and `user` strings, requests a JSON object with a fixed 700-token output ceiling, does not expose a tool registry, does not stream, and does not persist run/action state. Its schema parser is an output boundary, not a permission or domain-integrity check. Current default remote limits (20 calls/Game Day and USD 5/month) are in [`src/config/defaults.ts`](../../../src/config/defaults.ts); they are not approved Agent quotas.
+
+## Options
+
+| Option | Structured output | Tools and bounded execution | Provider portability | Budget/recovery/security | Maintainability and A1 fit |
+|---|---|---|---|---|---|
+| Extend current runtime | Existing Zod contract and JSON mode can return a strict action proposal; current schema is validated after parse | No implicit tool loop. Application owns a one-call planner and explicit server dispatch; iteration is added only by application code | Existing configurable OpenAI-compatible endpoint continues to support compatible vendors; provider-specific behavior stays at one adapter | Best fit for existing atomic reservation/settlement and `uncertain` handling. Requires new run/action persistence, policy and idempotent domain adapters, which the SDK would not replace | Smallest dependency and behavioral surface. Recommended for A1; no production package change |
+| Version-pinned Vercel AI SDK | Current SDK supports structured generation and typed tool schemas | Supports tool calls, loop control and streaming. `execute` functions run when called by the model; a step-count limit bounds iteration count but does not authorize the tool or undo an executed side effect | First-party and OpenAI-compatible providers are supported; current provider is already OpenAI-compatible | Would still need per-provider-request budget reservation, context privacy, run persistence, policy/consent checks, domain transactions, operation keys and reconciliation. SDK approval/step hooks are not the authorization boundary | Useful abstractions but new dependency/API churn. Retain as a candidate only if later synthetic evaluation shows a measurable benefit |
+| Lightweight custom orchestrator | Existing Zod schemas plus a strict Agent proposal schema | Application FSM makes one provider call, then locally dispatches known read/command adapters under policy; no model-directed loop in A1 | Provider-neutral at the existing `remoteCall` interface; current remote endpoints remain OpenAI-compatible | Can reserve before every model request and keeps policy/evidence out of the model. The team must own finite-state transitions and error mapping | Recommended architecture. This is a thin coordinator and registry, not a new framework or service |
+
+## Version-pinned synthetic spike
+
+An isolated temporary harness installed `ai@7.0.183`, `@ai-sdk/openai-compatible@3.0.96`, and `zod@4.6.7` outside the application dependency tree. The AI SDK release page showed those package releases as the current candidate set on 2026-12-02; the versions are pinned here for reproducibility, not adopted by the product.
+
+The provider's `fetch` was replaced with a mock that asserted every request went to `https://mock.invalid/v1/chat/completions`. It supplied one synthetic English/Persian catalog-lookup tool call and one synthetic final response. The tool returned one in-memory fixture row. No provider, model, real user, database, network destination, or production secret was contacted. The temporary package tree and harness were removed after the run.
+
+| Observation | Result |
+|---|---:|
+| Configured loop bound | `stepCountIs(2)` |
+| Mock provider requests | 2 |
+| Synthetic tool executions | 1 |
+| AI SDK steps | 2 |
+| SDK aggregated usage | 31 input tokens, 11 output tokens, 42 total |
+| Final text | `Synthetic catalog result returned.` |
+
+This verifies the pinned SDK can use a mocked OpenAI-compatible provider, bound this loop to two requests, expose aggregate token usage, and run an `execute` callback. It also confirms why tool execution must be guarded by application policy: the mock `execute` ran as soon as the model returned its tool call. A step cap is a loop bound, not a permission grant. Aggregated usage alone is insufficient to preserve current per-request reservations; an SDK adoption would need step-level reservations and reconciliation, or a request/fetch middleware that cannot bypass the existing budget gate.
+
+The experiment is not a latency, cost, provider-compatibility, structured-output quality, streaming, or reliability benchmark. It did not invoke `remoteCall` end-to-end because that adapter's admission and accounting path requires the application database; its behavior above is established by source inspection. No production dependency was installed and no AI model was called.
+
+## Runtime contracts implied by this decision
+
+1. Define `AgentPlanV1` as a strict Zod/JSON schema: allowlisted action discriminant, bounded inputs, entity candidate references, fact evidence, missing fields, and uncertainty. Unknown fields and tool IDs reject the whole plan.
+2. The model may request bounded read descriptors, but the application resolves owner-scoped data and returns minimal results. Never expose a database handle, raw SQL, shell, arbitrary URL, or model-selected permission tier.
+3. Keep provider planning, tool-policy evaluation, and domain execution as separate stages. The runtime cannot call a write adapter directly.
+4. Reserve budget before every external model call using `run_id + step_no` as a unique request identifier. Settle actual usage; preserve the reservation as uncertain when usage is unavailable or the transport outcome is unknown. Exhaustion stops and falls back to manual UI.
+5. Recheck user owner, data-sharing consent, feature flag, execution grant, action risk, approval binding, target ownership, domain revision, and idempotency key immediately before a domain transaction.
+6. Never hold a user transaction over provider I/O. A write receipt must be persisted with the domain mutation/event/projection or be reconciled by its operation key before any retry.
+7. Treat model text, tool arguments, retrieved note content, and provider error bodies as untrusted. Do not render model claims as execution receipts or log raw prompts/results.
+8. Revisit SDK adoption only with a second ADR based on a reproducible mocked comparison of strict output, per-step accounting, provider error taxonomy, loop/approval behavior, dependency footprint and maintenance cost.
+
+## Consequences
+
+- A1 reuses the established provider path and billing records while adding application-owned run/action contracts.
+- The Agent is initially one-shot and non-streaming; a missing field or ambiguous entity returns a durable clarification instead of an unbounded tool loop.
+- Read and write tools share a typed registry, but only the execution engine can invoke mutation adapters.
+- SDK-generated usage or approval metadata may be useful later, but it never replaces the existing reservation ledger, consent model, user transaction, approval hash, or execution receipt.
+- Choosing a specific production provider/model, consent wording, data retention and Agent quotas remains an owner decision under OD02, OD05 and OD06.
+
+## Primary technical references
+
+- [AI SDK Tool Calling](https://ai-sdk.dev/docs/ai-sdk-core/tools-and-tool-calling) — tool execution and `stopWhen` behavior.
+- [AI SDK Loop Control](https://ai-sdk.dev/docs/agents/loop-control) — step limits and loop hooks.
+- [AI SDK OpenAI-Compatible Providers](https://ai-sdk.dev/providers/openai-compatible-providers) — custom base URL, fetch override and usage metadata.
+- [Vercel AI SDK releases](https://github.com/vercel/ai/releases) — pinned spike package versions; re-check before any later adoption.

@@ -1,9 +1,27 @@
 # Agentic Ascent — product transformation proposal (RFC-001)
 
-**Status:** Proposed for owner ratification; not an implementation authorization  
+**Status:** RFC-001 product direction approved in PR #28. A0.2 records implementation recommendations and decisions still requiring explicit owner ratification. Neither RFC approval nor this specification grants runtime consent or authorizes feature implementation.
 **Date:** 2026-11-29  
 **Inspected upstream baseline:** `6dd1a2e3b91eead2c9cf88c4357b77e92cc4d189` (Today V2 Phase 2)  
 **Audience:** Product owner, engineering, UX, security and QA
+
+## A0.2 architecture and contract specification
+
+The A0.2 evidence baseline is upstream `main` at `272204d95423a8e6fa512f7677868ceda8cab74d`, fetched for this branch. It contains the approved A0.1 isolation change through merged PR #46 (merge commit `b9d6cbd5260b64fbe26d8efb77574aced2bcb575`; PR head `f83b0c5b20302c57b25c20a064b528fb3a09f8bd`). Issue #30 is completed. Issue #31 tracks this A0.2 delivery; the OD01–OD08 decisions remain pending owner ratification independently of the delivery issue's closure.
+
+These documents are source-level technical contracts, not feature code, production database inspection, migration approval, runtime grants or release approval.
+
+| Document | Purpose |
+|---|---|
+| [05 — Current architecture inventory](05-current-architecture-inventory.md) | Source and schema evidence, reusable components, gaps and integration risks |
+| [ADR-A0.2-01 — Agent runtime](adr/ADR-A0.2-01-agent-runtime.md) | Runtime comparison and recommendation; synthetic mocked SDK spike evidence |
+| [Tool catalog v1](tool-catalog.v1.json) | Machine-readable typed reads, proposals and mutations with policy and execution contracts |
+| [06 — Agent Harness contracts](06-agent-harness-contracts.md) | Orchestration, policy, approvals, state machines, execution and scheduling invariants |
+| [07 — Persistence and migrations](07-persistence-and-migrations.md) | Additive logical schemas, lifecycle, retention, transaction boundaries and migration order |
+| [08 — Permissions and privacy](08-permissions-and-privacy.md) | Autonomy, independent data-sharing consent, product behavior and privacy controls |
+| [09 — Evaluation](09-evaluation.md) | Synthetic bilingual corpus format, hard safety gates and utility methodology |
+| [Evaluation corpus v1](eval/corpus.v1.jsonl) | Versioned synthetic Persian/English fixtures and gold expectations |
+| [10 — A1 boundaries and ratification](10-a1-boundaries-and-ratification.md) | A1 dependency plan and OD01–OD08 owner decision matrix/checklist |
 
 ## خلاصه مدیریتی
 
