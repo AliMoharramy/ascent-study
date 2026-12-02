@@ -1,21 +1,20 @@
-// npm run screenshots — regenerates the README gallery (docs/images/*) from a running app with demo data.
+// npm run screenshots — regenerates the README gallery (docs/images/*) from an attested QA app and account.
 //
-//   npm run db:migrate && npm run demo:seed          # empty local database → three weeks of sample data
-//   npm run build && npm start                       # (or `npm run dev`) in another terminal
-//   npm run screenshots -- --base http://localhost:3000
+// Set up the disposable database and QA marker as described in docs/qa-browser-isolation.md, then run:
+//   npm run screenshots -- --base http://127.0.0.1:<explicit-port>
 //
 // Needs Chrome, Edge or Chromium (CHROME_PATH to point at it). Writes optimised WebP files, a hero image
 // (both themes side by side) and a 1280×640 social-preview image. Uses only puppeteer-core — no image library.
 import fs from "node:fs";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
+import { ensureTemporaryOnboarding, parseQaArgs, withQaRun } from "./qa-isolation.mjs";
 
-const args = process.argv.slice(2);
-const flag = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
-const base = flag("--base", "http://localhost:3000");
-const out = flag("--out", "docs/images");
-const user = process.env.DEMO_USER ?? "demo";
-const password = process.env.DEMO_PASSWORD ?? "demo-password-123";
+const invocation = parseQaArgs();
+const options = invocation.values;
+await withQaRun({ env: invocation.env }, async (qaRun) => {
+const base = invocation.config.appBaseUrl;
+const out = options.out ?? "docs/images";
 
 const CANDIDATES = [
   process.env.CHROME_PATH,
@@ -45,22 +44,27 @@ const PAGES = [
 const THEMES = ["night", "cream"];
 const VIEW = { width: 1280, height: 800 };
 
-const login = await fetch(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: user, password }) });
-if (!login.ok) {
-  console.error(`Login failed (${login.status}). Is the app running on ${base} with demo data (npm run demo:seed)?`);
-  process.exit(1);
-}
-const cookies = login.headers.getSetCookie().map((c) => {
-  const [pair] = c.split(";");
-  const i = pair.indexOf("=");
-  return { name: pair.slice(0, i), value: pair.slice(i + 1), url: base };
+const login = await qaRun.login();
+await ensureTemporaryOnboarding(qaRun);
+const cookies = login.cookies;
+const csrf = login.csrf ?? "";
+const cookieHeader = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
+const currentPrefs = await qaRun.fetch("/api/prefs", { headers: { cookie: cookieHeader } });
+if (!currentPrefs.ok) throw new Error(`Could not read the original QA theme preference (HTTP ${currentPrefs.status}).`);
+const originalTheme = (await currentPrefs.json()).theme;
+qaRun.registerCleanup("restore README screenshot theme", async (context) => {
+  const restored = await context.fetch("/api/prefs", {
+    method: "PATCH",
+    headers: { "content-type": "application/json", "x-csrf-token": csrf, cookie: cookieHeader },
+    body: JSON.stringify({ theme: originalTheme }),
+  });
+  if (!restored.ok) throw new Error(`Could not restore the original QA theme (HTTP ${restored.status}).`);
 });
-const csrf = cookies.find((c) => c.name === "ascent_csrf")?.value ?? "";
-const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
 
 fs.mkdirSync(out, { recursive: true });
 const browser = await puppeteer.launch({ executablePath: chrome, headless: "new", args: ["--no-sandbox", "--force-device-scale-factor=1"] });
 const page = await browser.newPage();
+await qaRun.installBrowserGuard(page);
 await page.setViewport({ ...VIEW, deviceScaleFactor: 1 });
 await page.setCookie(...cookies);
 await page.evaluateOnNewDocument(() => {
@@ -69,9 +73,10 @@ await page.evaluateOnNewDocument(() => {
   document.addEventListener("DOMContentLoaded", () => document.head.appendChild(style));
 });
 
+try {
 const shots = {};
 for (const theme of THEMES) {
-  const res = await fetch(`${base}/api/prefs`, { method: "PATCH", headers: { "content-type": "application/json", "x-csrf-token": csrf, cookie: cookieHeader }, body: JSON.stringify({ theme }) });
+  const res = await qaRun.fetch("/api/prefs", { method: "PATCH", headers: { "content-type": "application/json", "x-csrf-token": csrf, cookie: cookieHeader }, body: JSON.stringify({ theme }) });
   if (!res.ok) throw new Error(`theme switch failed: ${res.status}`);
   for (const [name, route] of PAGES) {
     await page.goto(`${base}${route}`, { waitUntil: "networkidle0", timeout: 45_000 });
@@ -122,5 +127,9 @@ await compose(
    </div>`,
 );
 
-await browser.close();
 console.log("\nDone. Commit docs/images/* — and upload social-preview.png in the repository Settings → Social preview.");
+} finally {
+  await browser.close();
+  await qaRun.checkBrowserGuards();
+}
+});

@@ -44,6 +44,10 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - name: QA isolation unit tests
+        run: npm run test:qa:isolation
+      - name: Visual comparison failure cleanup regressions
+        run: npx vitest run scripts/visual-regression.cleanup.test.mjs
       - run: npm run test:pg
       - name: Build without database credentials
         run: npm run build
@@ -64,7 +68,7 @@ jobs:
       - name: PostgreSQL smoke test without cold-start migrations
         run: |
           docker network create ascent-ci
-          docker run -d --name ascent-pg --network ascent-ci \
+          docker run -d --name ascent-pg --network ascent-ci -p 55432:5432 \
             -e POSTGRES_USER=ascent -e POSTGRES_PASSWORD=ci-only -e POSTGRES_DB=ascent \
             --health-cmd='pg_isready -U ascent -d ascent' --health-interval=2s --health-retries=30 postgres:17-alpine
           for i in $(seq 1 30); do
@@ -88,8 +92,308 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Page-level smoke test (first-run, login, every page, key APIs)
-        run: node scripts/smoke.mjs http://localhost:3000
+      - run: npm ci --no-audit --no-fund
+      - name: Run isolated Today V2 browser regression and HTTP smoke
+        env:
+          QA_USERNAME: qa-ci-smoke
+        run: |
+          set -euo pipefail
+          trap 'status=$?; if [ "$status" -ne 0 ]; then docker logs ascent-qa 2>&1 | grep -F "[qa-isolation] SSR gate denial" | tail -20 || true; fi; exit "$status"' EXIT
+          QA_EXPECTED_ENVIRONMENT_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_APP_INSTANCE_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_ATTESTATION_KEY="$(openssl rand -hex 32)"
+          QA_PASSWORD="$(openssl rand -base64 24 | tr -d '\n')"
+          QA_RUN_ID="$(cat /proc/sys/kernel/random/uuid)"
+          echo "::add-mask::$QA_ATTESTATION_KEY"
+          echo "::add-mask::$QA_PASSWORD"
+
+          docker run --rm --network ascent-ci \
+            -e DATABASE_URL=postgresql://ascent:ci-only@ascent-pg/ascent \
+            -e ASCENT_PASSWORD="$QA_PASSWORD" \
+            -e QA_USERNAME="$QA_USERNAME" \
+            the-ascent:tools npm run qa:create-account
+          docker run --rm --network ascent-ci \
+            -e QA_BOOTSTRAP_DATABASE_URL=postgresql://ascent:ci-only@ascent-pg/ascent \
+            -e QA_USERNAME="$QA_USERNAME" \
+            -e QA_EXPECTED_ENVIRONMENT_ID="$QA_EXPECTED_ENVIRONMENT_ID" \
+            -e QA_APP_DB_ROLE=ascent -e QA_FIXTURE_DB_ROLE=ascent \
+            the-ascent:tools npm run qa:isolation:bootstrap
+
+          docker run -d --name ascent-qa --network ascent-ci -p 3001:3000 \
+            -e DATABASE_URL=postgresql://ascent:ci-only@ascent-pg/ascent \
+            -e QA_ISOLATION_ENABLED=true \
+            -e QA_LOG_GATE_DENIALS=true \
+            -e QA_EXPECTED_ENVIRONMENT_ID="$QA_EXPECTED_ENVIRONMENT_ID" \
+            -e QA_APP_INSTANCE_ID="$QA_APP_INSTANCE_ID" \
+            -e QA_ATTESTATION_KEY="$QA_ATTESTATION_KEY" \
+            -e QA_USERNAME="$QA_USERNAME" -e DISABLE_JOBS=true \
+            the-ascent:tools node_modules/.bin/next dev -p 3000 -H 0.0.0.0
+          for i in $(seq 1 30); do curl -fsS localhost:3001/healthz && break; sleep 2; done
+          curl -fsS localhost:3001/healthz
+
+          export QA_APP_BASE_URL=http://127.0.0.1:3001
+          export QA_NORMAL_APP_BASE_URL=http://127.0.0.1:3000
+          export QA_DATABASE_URL=postgresql://ascent:ci-only@127.0.0.1:55432/ascent
+          export QA_PASSWORD QA_RUN_ID QA_EXPECTED_ENVIRONMENT_ID QA_APP_INSTANCE_ID QA_ATTESTATION_KEY QA_USERNAME
+          export QA_LOG_GATE_DENIALS=true
+          export CHROME_PATH=/usr/bin/google-chrome
+          run_qa() {
+            export QA_RUN_ID="$(cat /proc/sys/kernel/random/uuid)"
+            "$@"
+          }
+          run_qa node scripts/qa-isolation-adversarial.mjs
+          run_qa npm run test:browser:today-v2 -- --case all
+          run_qa node scripts/smoke.mjs
+          run_qa node scripts/study-log-recovery.browser.mjs
+          run_qa node scripts/screenshots.mjs --out "$RUNNER_TEMP/ascent-screenshots"
+          run_qa node scripts/today-v2-screenshots.mjs --out "$RUNNER_TEMP/today-v2-screenshots" --tag after
       - name: Stop isolated smoke containers
         if: always()
-        run: docker rm -f ascent ascent-pg || true
+        run: docker rm -f ascent ascent-qa ascent-pg || true
+
+
+  visual-evidence:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VISUAL_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      VISUAL_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      VISUAL_FIXED_NOW: 2026-12-01T06:00:00.000Z
+      VISUAL_POSTGRES_IMAGE: postgres:17-alpine
+      VISUAL_FIXTURE_ID: demo-seed-mulberry32-1405
+      VISUAL_DEMO_USERNAME: qa-visual
+      VISUAL_DEMO_PASSWORD: demo-password-123
+      VISUAL_ACCOUNT_USERNAME: qa-visual
+      VISUAL_ACCOUNT_PASSWORD: demo-password-123
+      QA_USERNAME: qa-visual
+      QA_PASSWORD: demo-password-123
+      TZ: Asia/Tehran
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+    steps:
+      - name: Check out the exact PR revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          fetch-depth: 0
+      - name: Check out the exact current base revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pr/package-lock.json
+      - name: Install PR capture dependencies
+        working-directory: pr
+        run: npm ci --no-audit --no-fund
+      - name: Install pinned Chromium
+        id: chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: 131.0.6778.204
+          install-dependencies: true
+      - name: Build both revisions
+        run: |
+          set -euo pipefail
+          test "$(git -C main rev-parse HEAD)" = "$VISUAL_BASE_SHA"
+          test "$(git -C pr rev-parse HEAD)" = "$VISUAL_HEAD_SHA"
+          docker build --label "org.opencontainers.image.revision=$VISUAL_BASE_SHA" -t visual-main:app main
+          docker build --label "org.opencontainers.image.revision=$VISUAL_HEAD_SHA" -t visual-pr:app pr
+          docker build --target tools --label "org.opencontainers.image.revision=$VISUAL_HEAD_SHA" -t visual-pr:tools pr
+      - name: Create cloned disposable canonical fixtures and QA marker
+        working-directory: pr
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/pr/scripts/visual-clock.cjs
+        run: |
+          set -euo pipefail
+          docker network create visual-seed-net
+          docker run -d --name visual-seed-db --network visual-seed-net -p 127.0.0.1:55436:5432 \
+            -e POSTGRES_USER=visual -e POSTGRES_PASSWORD=visual-only-not-prod -e POSTGRES_DB=ascent \
+            --health-cmd='pg_isready -U visual -d ascent' --health-interval=2s --health-retries=30 postgres:17-alpine
+          for attempt in $(seq 1 60); do
+            if docker exec visual-seed-db pg_isready -U visual -d ascent; then break; fi
+            sleep 2
+          done
+          docker exec visual-seed-db pg_isready -U visual -d ascent
+          export DIRECT_DATABASE_URL=postgresql://visual:visual-only-not-prod@127.0.0.1:55436/ascent
+          export DATABASE_URL="$DIRECT_DATABASE_URL"
+          npm run db:migrate
+          npm run db:seed
+          npm run demo:seed
+          docker exec visual-seed-db pg_dump -U visual -d ascent --no-owner --no-acl > "$RUNNER_TEMP/visual-fixture.sql"
+          echo "VISUAL_FIXTURE_SHA256=$(sha256sum "$RUNNER_TEMP/visual-fixture.sql" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          QA_RUN_ID="$(cat /proc/sys/kernel/random/uuid)"
+
+          docker network create --internal --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=network-main visual-main-net
+          docker network create --internal --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=network-pr visual-pr-net
+          docker run -d --name visual-main-db --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=database-main --network visual-main-net \
+            --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,nodev,size=1073741824 \
+            -e POSTGRES_USER=visual -e POSTGRES_PASSWORD=visual-only-not-prod -e POSTGRES_DB=ascent \
+            --health-cmd='pg_isready -U visual -d ascent' --health-interval=2s --health-retries=30 postgres:17-alpine
+          docker run -d --name visual-pr-db --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=database-pr --network visual-pr-net \
+            --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,nodev,size=1073741824 \
+            -e POSTGRES_USER=visual -e POSTGRES_PASSWORD=visual-only-not-prod -e POSTGRES_DB=ascent \
+            --health-cmd='pg_isready -U visual -d ascent' --health-interval=2s --health-retries=30 postgres:17-alpine
+          for attempt in $(seq 1 60); do
+            if docker exec visual-main-db pg_isready -U visual -d ascent && docker exec visual-pr-db pg_isready -U visual -d ascent; then break; fi
+            sleep 2
+          done
+          docker exec visual-main-db pg_isready -U visual -d ascent
+          docker exec visual-pr-db pg_isready -U visual -d ascent
+          docker exec -i visual-main-db psql -v ON_ERROR_STOP=1 -U visual -d ascent < "$RUNNER_TEMP/visual-fixture.sql"
+          docker exec -i visual-pr-db psql -v ON_ERROR_STOP=1 -U visual -d ascent < "$RUNNER_TEMP/visual-fixture.sql"
+
+          MAIN_DATABASE_IP="$(docker inspect --format='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' visual-main-db)"
+          PR_DATABASE_IP="$(docker inspect --format='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' visual-pr-db)"
+          test -n "$MAIN_DATABASE_IP"
+          test -n "$PR_DATABASE_IP"
+
+          QA_MAIN_ENVIRONMENT_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_PR_ENVIRONMENT_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_MAIN_APP_INSTANCE_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_PR_APP_INSTANCE_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_QA_APP_INSTANCE_ID="$(cat /proc/sys/kernel/random/uuid)"
+          QA_EXPECTED_ENVIRONMENT_ID="$QA_PR_ENVIRONMENT_ID"
+          QA_APP_INSTANCE_ID="$QA_QA_APP_INSTANCE_ID"
+          QA_ATTESTATION_KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::$QA_ATTESTATION_KEY"
+          {
+            echo "QA_EXPECTED_ENVIRONMENT_ID=$QA_EXPECTED_ENVIRONMENT_ID"
+            echo "QA_APP_INSTANCE_ID=$QA_APP_INSTANCE_ID"
+            echo "QA_MAIN_ENVIRONMENT_ID=$QA_MAIN_ENVIRONMENT_ID"
+            echo "QA_PR_ENVIRONMENT_ID=$QA_PR_ENVIRONMENT_ID"
+            echo "QA_MAIN_APP_INSTANCE_ID=$QA_MAIN_APP_INSTANCE_ID"
+            echo "QA_PR_APP_INSTANCE_ID=$QA_PR_APP_INSTANCE_ID"
+            echo "QA_QA_APP_INSTANCE_ID=$QA_QA_APP_INSTANCE_ID"
+            echo "VISUAL_MAIN_ENVIRONMENT_ID=$QA_MAIN_ENVIRONMENT_ID"
+            echo "VISUAL_PR_ENVIRONMENT_ID=$QA_PR_ENVIRONMENT_ID"
+            echo "VISUAL_MAIN_APP_INSTANCE_ID=$QA_MAIN_APP_INSTANCE_ID"
+            echo "VISUAL_PR_APP_INSTANCE_ID=$QA_PR_APP_INSTANCE_ID"
+            echo "VISUAL_CAPTURE_APP_INSTANCE_ID=$QA_PR_APP_INSTANCE_ID"
+            echo "QA_ATTESTATION_KEY=$QA_ATTESTATION_KEY"
+            echo "QA_RUN_ID=$QA_RUN_ID"
+            echo "QA_USERNAME=$QA_USERNAME"
+            echo "QA_DATABASE_URL=postgresql://visual:visual-only-not-prod@$PR_DATABASE_IP:5432/ascent"
+          } >> "$GITHUB_ENV"
+          QA_BOOTSTRAP_DATABASE_URL="postgresql://visual:visual-only-not-prod@$MAIN_DATABASE_IP:5432/ascent"
+          export QA_EXPECTED_ENVIRONMENT_ID="$QA_MAIN_ENVIRONMENT_ID" QA_BOOTSTRAP_DATABASE_URL
+          export QA_APP_DB_ROLE=visual QA_FIXTURE_DB_ROLE=visual
+          npm run qa:isolation:bootstrap
+          QA_BOOTSTRAP_DATABASE_URL="postgresql://visual:visual-only-not-prod@$PR_DATABASE_IP:5432/ascent"
+          export QA_EXPECTED_ENVIRONMENT_ID="$QA_PR_ENVIRONMENT_ID" QA_BOOTSTRAP_DATABASE_URL
+          npm run qa:isolation:bootstrap
+
+          docker rm -f visual-seed-db
+          docker network rm visual-seed-net
+      - name: Start disposable main, PR, and isolated QA apps
+        id: visual_apps
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: |
+          set -euo pipefail
+          docker run -d --name visual-main-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=app-main --network visual-main-net \
+            --tmpfs /data:rw,noexec,nosuid,nodev,size=16777216 \
+            -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-main-db/ascent \
+            -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
+            -e VISUAL_CAPTURE_RUN_ID="$QA_RUN_ID" -e VISUAL_CAPTURE_ENVIRONMENT_ID="$QA_MAIN_ENVIRONMENT_ID" \
+            -e VISUAL_CAPTURE_APP_INSTANCE_ID="$QA_MAIN_APP_INSTANCE_ID" \
+            -e VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW" -e NODE_OPTIONS=--require=/tmp/visual-clock.cjs \
+            -v "$GITHUB_WORKSPACE/pr/scripts/visual-clock.cjs:/tmp/visual-clock.cjs:ro" visual-main:app
+          docker run -d --name visual-pr-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=app-pr --network visual-pr-net \
+            --tmpfs /data:rw,noexec,nosuid,nodev,size=16777216 \
+            -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent \
+            -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
+            -e VISUAL_CAPTURE_RUN_ID="$QA_RUN_ID" -e VISUAL_CAPTURE_ENVIRONMENT_ID="$QA_PR_ENVIRONMENT_ID" \
+            -e VISUAL_CAPTURE_APP_INSTANCE_ID="$QA_PR_APP_INSTANCE_ID" \
+            -e VISUAL_FIXED_NOW="$VISUAL_FIXED_NOW" -e NODE_OPTIONS=--require=/tmp/visual-clock.cjs \
+            -v "$GITHUB_WORKSPACE/pr/scripts/visual-clock.cjs:/tmp/visual-clock.cjs:ro" visual-pr:app
+          docker run -d --name visual-pr-qa-app --label "ascent.qa.run=$QA_RUN_ID" --label ascent.qa.role=qa --network visual-pr-net \
+            -e DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent \
+            -e NODE_ENV=development -e COOKIE_SECURE=false -e DISABLE_JOBS=true -e TZ=Asia/Tehran \
+            -e QA_ISOLATION_ENABLED=true -e QA_EXPECTED_ENVIRONMENT_ID="$QA_EXPECTED_ENVIRONMENT_ID" \
+            -e QA_APP_INSTANCE_ID="$QA_APP_INSTANCE_ID" -e QA_ATTESTATION_KEY="$QA_ATTESTATION_KEY" \
+            -e QA_USERNAME="$QA_USERNAME" -e QA_LOG_GATE_DENIALS=true \
+            visual-pr:tools node_modules/.bin/next dev -p 3000 -H 0.0.0.0
+
+          wait_for_app() {
+            local name="$1"
+            local base_url="$2"
+            local deadline=$((SECONDS + 120))
+            while (( SECONDS < deadline )); do
+              if curl --silent --fail --connect-timeout 2 --max-time 4 --output /dev/null "$base_url/healthz"; then
+                echo "$name is healthy"
+                return 0
+              fi
+              sleep 2
+            done
+            echo "Startup failure for $name; container state:" >&2
+            docker inspect --format='{{json .State}}' "$name" 2>&1 || true
+            docker logs "$name" 2>&1 | sed -e 's/visual-only-not-prod/[redacted]/g' -e 's/demo-password-123/[redacted]/g' >&2 || true
+            return 1
+          }
+          MAIN_APP_IP="$(docker inspect --format='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' visual-main-app)"
+          PR_APP_IP="$(docker inspect --format='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' visual-pr-app)"
+          QA_APP_IP="$(docker inspect --format='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' visual-pr-qa-app)"
+          test -n "$MAIN_APP_IP"
+          test -n "$PR_APP_IP"
+          test -n "$QA_APP_IP"
+          VISUAL_MAIN_URL="http://$MAIN_APP_IP:3000"
+          VISUAL_PR_URL="http://$PR_APP_IP:3000"
+          VISUAL_QA_URL="http://$QA_APP_IP:3000"
+          {
+            echo "VISUAL_MAIN_URL=$VISUAL_MAIN_URL"
+            echo "VISUAL_PR_URL=$VISUAL_PR_URL"
+            echo "VISUAL_QA_URL=$VISUAL_QA_URL"
+            echo "VISUAL_CAPTURE_BASE_URL=$VISUAL_PR_URL"
+            echo "QA_APP_BASE_URL=$VISUAL_QA_URL"
+          } >> "$GITHUB_ENV"
+          wait_for_app visual-main-app "$VISUAL_MAIN_URL"
+          wait_for_app visual-pr-app "$VISUAL_PR_URL"
+          wait_for_app visual-pr-qa-app "$VISUAL_QA_URL"
+
+
+      - name: Capture current base and PR under identical browser conditions
+        id: paired_visual
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          VISUAL_EVIDENCE_DIR: ${{ runner.temp }}/visual-baseline-reconciliation
+        working-directory: pr
+        run: node scripts/visual-revision-evidence.mjs
+      - name: Run the mandatory canonical QA visual baseline gate
+        if: always() && steps.visual_apps.outcome == 'success'
+        working-directory: pr
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          VISUAL_EVIDENCE_DIR: ${{ runner.temp }}/visual-regression-evidence
+          VISUAL_CHECKOUT_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/visual-regression.mjs
+      - name: Upload standard visual regression evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-regression-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/visual-regression-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 0
+      - name: Upload paired visual evidence even after capture failure
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-baseline-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/visual-baseline-reconciliation/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
+      - name: Remove disposable visual environments
+        if: always()
+        run: |
+          docker rm -f visual-main-app visual-pr-app visual-pr-qa-app visual-main-db visual-pr-db visual-seed-db || true
+          docker network rm visual-main-net visual-pr-net visual-seed-net || true
+          rm -f "$RUNNER_TEMP/visual-fixture.sql"

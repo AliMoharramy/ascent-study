@@ -5,6 +5,7 @@ import { body, errorResponse, json } from "@/server/http";
 import { takeToken } from "@/server/ratelimit";
 import { importSubjects, loadSubjectsFile } from "@/server/seed";
 import { setupTokenMatches } from "@/server/setupToken";
+import { enforceQaMutationProof } from "@/server/qaIsolation";
 
 /** First-run setup: the auth service serializes creation of the single user. */
 const input = z.object({
@@ -16,6 +17,8 @@ const input = z.object({
 
 export async function POST(req: Request) {
   try {
+    const qaProofError = await enforceQaMutationProof(req, getDb);
+    if (qaProofError) return json({ error: { code: "qa_isolation", message: qaProofError.message } }, qaProofError.status);
     const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
     const limit = takeToken(`setup:${ip}`, 10, 1);
     if (!limit.ok) return json({ error: { code: "rate_limited", message: `Too many attempts. Retry in ${limit.retryAfterSec}s.` } }, 429);

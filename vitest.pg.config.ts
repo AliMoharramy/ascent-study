@@ -9,6 +9,7 @@ export default defineConfig({
       "src/**/*.pg.test.ts",
       "app/**/*.pg.test.ts",
       "scripts/**/*.pg.test.ts",
+      "scripts/**/*.pg.test.mjs",
       "src/db/schema.test.ts",
       "src/events/projections.test.ts",
       "src/server/{services,game,intelligence,life,r45,r5,reference,rollover,seed}.test.ts",

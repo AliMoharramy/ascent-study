@@ -29,7 +29,21 @@ function row2version(r: typeof configVersions.$inferSelect): ConfigVersion {
 export async function ensureDefaultConfig(db: Db, userId: string): Promise<ConfigVersion> {
   const existing = await getActiveConfig(db, userId);
   if (existing) return existing;
-  return await insertVersion(db, userId, 1, DEFAULT_CONFIG, "v1 defaults from game design doc 04");
+
+  // Concurrent first requests may both observe an empty history. Let the unique
+  // (user, version) constraint choose the winner, then return the persisted v1.
+  await db.insert(configVersions).values({
+    id: newId(),
+    userId,
+    version: 1,
+    json: JSON.stringify(DEFAULT_CONFIG),
+    reason: "v1 defaults from game design doc 04",
+    createdAt: nowIso(),
+  }).onConflictDoNothing({ target: [configVersions.userId, configVersions.version] });
+
+  const active = await getActiveConfig(db, userId);
+  if (!active) throw new Error("Default config initialization did not persist a version");
+  return active;
 }
 
 async function insertVersion(db: Db, userId: string, version: number, config: GameConfig, reason: string): Promise<ConfigVersion> {

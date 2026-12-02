@@ -27,8 +27,8 @@ import { importSubjects, loadSubjectsFile } from "../src/server/seed";
 import { logTest } from "../src/server/tests";
 import { logWellness } from "../src/server/wellness";
 
-const USERNAME = "demo";
-const PASSWORD = "demo-password-123";
+const USERNAME = process.env.VISUAL_DEMO_USERNAME ?? "demo";
+const PASSWORD = process.env.VISUAL_DEMO_PASSWORD ?? "demo-password-123";
 const DAYS = 21;
 
 const url = process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL) : null;

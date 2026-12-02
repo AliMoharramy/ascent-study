@@ -21,6 +21,7 @@ import { ProposalDenied } from "./coach";
 import { ExperimentDenied } from "./experiments";
 import { StudyLogConflict, StudyLogNotFound } from "./studyLogs";
 import { takeToken } from "./ratelimit";
+import { enforceQaRequestProof } from "./qaIsolation";
 
 const RULE_ERRORS = [LifeEventDenied, QuestActionDenied, ShieldDenied, HabitLimit, ResetWeekDenied, UndoDenied, ClaimDenied, RestDayDenied, LifeDenied, ExtrasDenied, LearningDenied, BuddyConsentRequired, ProposalDenied, ExperimentDenied];
 
@@ -74,6 +75,8 @@ export function api(handler: (ctx: ApiCtx) => Promise<Response | unknown> | Resp
       const session = await currentSession();
       if (!session) throw new ApiError(401, "unauthorized", "Not signed in");
       const mutating = opts.mutating ?? !["GET", "HEAD"].includes(req.method);
+      const qaProofError = await enforceQaRequestProof(req, db, { id: session.user.id, username: session.user.username });
+      if (qaProofError) throw new ApiError(qaProofError.status, "qa_isolation", qaProofError.message);
       if (mutating) {
         // NFR-05: per-user mutation budget (burst 60, sustained 1/s) — quick logs never hit this.
         const limit = takeToken(`mut:${session.user.id}`, 60, 60);

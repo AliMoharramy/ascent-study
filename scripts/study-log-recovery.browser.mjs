@@ -1,22 +1,12 @@
 // Browser regression for the study-log lost-response recovery path.
-// Run against a disposable local app after `scripts/smoke.mjs` creates the smoke account.
+// Requires the explicit QA isolation environment described in docs/qa-browser-isolation.md.
 import { existsSync } from "node:fs";
 import puppeteer from "puppeteer-core";
+import { ensureTemporaryOnboarding, parseQaArgs, withQaRun } from "./qa-isolation.mjs";
 
-const base = (process.env.SMOKE_BASE_URL ?? "http://localhost:3000").replace(/\/$/, "");
-const username = process.env.SMOKE_USER ?? "smoke";
-const password = process.env.SMOKE_PASSWORD ?? "smoke-test-password-123";
-const host = new URL(base).hostname;
-const isPrivate =
-  host === "localhost" ||
-  host === "127.0.0.1" ||
-  host === "[::1]" ||
-  host.endsWith(".localhost") ||
-  /^10\./.test(host) ||
-  /^192\.168\./.test(host) ||
-  /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-  !host.includes(".");
-if (!isPrivate) throw new Error(`Refusing to run a data-writing browser test against ${host}`);
+const invocation = parseQaArgs();
+await withQaRun({ env: invocation.env }, async (qaRun) => {
+const base = invocation.config.appBaseUrl;
 
 const executablePath =
   process.env.CHROME_PATH ??
@@ -30,6 +20,19 @@ const executablePath =
 if (!executablePath || !existsSync(executablePath))
   throw new Error("Set CHROME_PATH to a local Chrome or Edge executable");
 
+const login = await qaRun.login();
+await ensureTemporaryOnboarding(qaRun);
+const cookies = login.cookies;
+qaRun.registerCleanup("remove run-owned study-log browser fixtures", async (context) => {
+  const removed = await context.fixtures.cleanupRunStudyLogs();
+  if (removed < 1) throw new Error("The browser recovery run had no persisted Study Log fixtures to clean up.");
+  const remaining = await context.query(
+    "SELECT count(*)::int AS n FROM study_logs WHERE user_id = $1 AND left(client_request_id, length($2)) = $2",
+    [qaRun.account.id, `${qaRun.config.runId}:`],
+  );
+  if (Number(remaining.rows[0]?.n) !== 0) throw new Error("Run-owned Study Log rows remained after cleanup.");
+});
+
 const browser = await puppeteer.launch({
   headless: true,
   executablePath,
@@ -37,6 +40,8 @@ const browser = await puppeteer.launch({
 });
 try {
   const page = await browser.newPage();
+  await qaRun.installBrowserGuard(page);
+  await page.setCookie(...cookies);
   await page.evaluateOnNewDocument(() => {
     const nativeFetch = window.fetch.bind(window);
     const storagePrefix = "study-log-recovery-browser-v1:";
@@ -70,7 +75,7 @@ try {
       __studyLogRecoveryPersistTest: persistState,
     });
     window.fetch = async (input, init) => {
-      const url = new URL(typeof input === "string" ? input : input.url, window.location.origin);
+      const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url, window.location.origin);
       const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
       if (url.pathname === "/api/study-logs" && method === "POST") {
         const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
@@ -152,30 +157,111 @@ try {
     };
   });
 
-  await page.goto(`${base}/login`, { waitUntil: "domcontentloaded" });
-  await page.locator("#username").fill(username);
-  await page.locator("#password").fill(password);
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: "domcontentloaded" }),
-    page.locator("form button[type=submit], form button").click(),
-  ]);
-  await page.goto(`${base}/study-log`, { waitUntil: "networkidle0" });
+  await page.goto(`${base}/study-log`, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => {
+    const recoveryPending = [...document.querySelectorAll('[role="status"]')].some((node) =>
+      node.textContent?.includes("Checking for an unconfirmed study-log request before enabling submission."),
+    );
+    return !recoveryPending &&
+      document.querySelector('input[placeholder="e.g. Breadth-first search"]') &&
+      document.querySelector("textarea") &&
+      document.querySelector('input[type="date"]') &&
+      document.querySelector('input[type="checkbox"]');
+  });
+  console.log("PASS Study Log recovery form rendered and recovery initialized.");
 
-  const topic = `Recovery browser ${Date.now()}`;
+  const topic = `Recovery browser ${qaRun.config.runId.slice(0, 8)}-${Date.now()}`;
   const sourceText =
     "BROWSER_PRIVATE_SOURCE_MARKER: a stable request identity survives reload without storing these notes.";
   const studiedOn = await page.evaluate(() => document.querySelector('input[type="date"]')?.value ?? "");
   await page.locator('input[placeholder="e.g. Breadth-first search"]').fill(topic);
-  await page.locator("textarea").fill(sourceText);
-  await page.locator('input[type="checkbox"]').click();
+  console.log("PASS Study Log recovery topic field filled.");
+  const notesField = page.locator("form textarea");
+  await notesField.click();
+  await page.keyboard.type(sourceText);
+  try {
+    await page.waitForFunction((expected) => {
+      const notes = document.querySelector("form textarea");
+      const renderedCount = notes?.nextElementSibling?.textContent?.split("/")[0]?.trim().replaceAll(",", "");
+      return notes instanceof HTMLTextAreaElement &&
+        notes.value === expected &&
+        renderedCount === String(expected.length);
+    }, {}, sourceText);
+  } catch (cause) {
+    const diagnostics = await page.evaluate(() => {
+      const notes = document.querySelector("form textarea");
+      return {
+        topicLength: document.querySelector('input[placeholder="e.g. Breadth-first search"]')?.value?.length ?? -1,
+        notesLength: notes?.value?.length ?? -1,
+        renderedCount: notes?.nextElementSibling?.textContent?.split("/")[0]?.trim() ?? null,
+        notesDisabled: notes instanceof HTMLTextAreaElement ? notes.disabled : null,
+      };
+    });
+    throw new Error("Study Log notes did not reach rendered state: " + JSON.stringify(diagnostics), { cause });
+  }
+  console.log("PASS Study Log recovery notes field filled and rendered.");
+  await page.locator('form input[type="checkbox"]').click();
+  console.log("PASS Study Log recovery consent selected.");
+  try {
+    await page.waitForFunction(() => {
+      const save = document.querySelector("form button");
+      return save instanceof HTMLButtonElement && !save.disabled;
+    });
+  } catch (cause) {
+    const diagnostics = await page.evaluate(() => {
+      const state = window.__studyLogRecoveryTest;
+      const topicInput = document.querySelector('input[placeholder="e.g. Breadth-first search"]');
+      const notesInput = document.querySelector("form textarea");
+      const consent = document.querySelector('form input[type="checkbox"]');
+      const save = document.querySelector("form button");
+      const recoveryPending = [...document.querySelectorAll('[role="status"]')].some((node) =>
+        node.textContent?.includes("Checking for an unconfirmed study-log request before enabling submission."),
+      );
+      return {
+        path: location.pathname,
+        topicLength: topicInput?.value?.length ?? -1,
+        notesLength: notesInput?.value?.length ?? -1,
+        consentSelected: consent?.checked ?? false,
+        saveDisabled: save instanceof HTMLButtonElement ? save.disabled : null,
+        recoveryPending,
+        submissionCount: state?.submissionRequestIds?.length ?? 0,
+      };
+    });
+    throw new Error(`Study Log Save control did not become enabled: ${JSON.stringify(diagnostics)}`, { cause });
+  }
+  console.log("PASS Study Log recovery submit control is enabled.");
   await page.locator("form button").click();
-  await page.waitForFunction(
-    () =>
-      [...document.querySelectorAll('[role="alert"]')].some((node) =>
-        node.textContent?.includes("connection ended before the save was confirmed"),
-      ),
-    { timeout: 30_000 },
-  );
+  try {
+    await page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('[role="alert"]')].some((node) =>
+          node.textContent?.includes("connection ended before the save was confirmed"),
+        ),
+      { timeout: 30_000 },
+    );
+  } catch (cause) {
+    const diagnostics = await page.evaluate(() => {
+      const state = window.__studyLogRecoveryTest;
+      return {
+        path: location.pathname,
+        submissionCount: state?.submissionRequestIds?.length ?? 0,
+        originalSubmissionStatus: state?.originalSubmissionStatus ?? 0,
+        lostSubmissionResponse: state?.lostSubmissionResponse ?? false,
+        lostFirstReconciliation: state?.lostFirstReconciliation ?? false,
+        alert: document.querySelector('[role="alert"]')?.textContent ?? null,
+      };
+    });
+    throw new Error(`Study Log recovery did not render the expected lost-response state: ${JSON.stringify(diagnostics)}`, { cause });
+  }
+  console.log("PASS Study Log recovery browser observed the expected lost-response state.");
+
+  await page.waitForFunction((expectedTopic) => {
+    const history = document.querySelector('section[aria-labelledby="history-heading"]');
+    return !!history && [...history.querySelectorAll("li button")].some((button) =>
+      button.textContent?.includes(expectedTopic),
+    );
+  }, {}, topic);
+  console.log("PASS Study Log rendered the committed entry before reload.");
 
   const beforeReload = await page.evaluate(() => ({
     raw: sessionStorage.getItem("study-log.recovery.v1"),
@@ -205,13 +291,31 @@ try {
     window.__studyLogRecoveryPersistTest();
   });
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => window.__studyLogRecoveryTest?.reconciliationDelayStarted, {
-    timeout: 30_000,
-  });
-  await page.locator('input[placeholder="e.g. Breadth-first search"]').fill(topic);
-  await page.locator("textarea").fill(sourceText);
-  await page.locator('input[type="date"]').fill(studiedOn);
-  await page.locator('input[type="checkbox"]').click();
+  await page.waitForFunction(() => window.__studyLogRecoveryTest?.reconciliationDelayStarted);
+  console.log("PASS Study Log reload began delayed reconciliation.");
+  await page.locator('form input[placeholder="e.g. Breadth-first search"]').fill(topic);
+  const retryNotes = page.locator("form textarea");
+  await retryNotes.click();
+  await page.keyboard.type(sourceText);
+  await page.locator('form input[type="date"]').fill(studiedOn);
+  await page.locator('form input[type="checkbox"]').click();
+  await page.waitForFunction(({ expectedTopic, expectedNotes, expectedDate }) => {
+    const topicInput = document.querySelector('form input[placeholder="e.g. Breadth-first search"]');
+    const notes = document.querySelector("form textarea");
+    const renderedCount = notes?.nextElementSibling?.textContent?.split("/")[0]?.trim().replaceAll(",", "");
+    const studyDate = document.querySelector('form input[type="date"]');
+    const consent = document.querySelector('form input[type="checkbox"]');
+    const save = document.querySelector("form button");
+    return topicInput?.value === expectedTopic &&
+      notes instanceof HTMLTextAreaElement &&
+      notes.value === expectedNotes &&
+      renderedCount === String(expectedNotes.length) &&
+      studyDate?.value === expectedDate &&
+      consent?.checked === true &&
+      save instanceof HTMLButtonElement &&
+      !save.disabled;
+  }, {}, { expectedTopic: topic, expectedNotes: sourceText, expectedDate: studiedOn });
+  console.log("PASS Study Log retry form rendered and Save is enabled.");
   await page.locator("form button").click();
   await page.waitForFunction(
     () => {
@@ -227,10 +331,12 @@ try {
   ) {
     throw new Error("Submitting while reload reconciliation was delayed created a second logical study log");
   }
+  console.log("PASS Study Log resubmission reused the original request identity.");
 
   await page.waitForFunction(() => window.__studyLogRecoveryTest?.reconciliationDelayCompleted, {
     timeout: 30_000,
   });
+  console.log("PASS Study Log delayed reconciliation completed.");
   await page.waitForFunction(
     (expectedSource) => {
       const details = [...document.querySelectorAll("pre")].some(
@@ -241,6 +347,7 @@ try {
     { timeout: 30_000 },
     sourceText,
   );
+  console.log("PASS Study Log recovery marker cleared and committed notes rendered.");
 
   const retryTextarea = page.locator('section[aria-labelledby="history-heading"] textarea');
   await retryTextarea.fill(sourceText);
@@ -251,6 +358,7 @@ try {
       window.__studyLogRecoveryTest?.retryPostAttempted && window.__studyLogRecoveryTest.retryDetailStatus,
     { timeout: 30_000 },
   );
+  console.log("PASS Study Log ambiguous retry outcome and detail reconciliation rendered.");
   const ambiguousRetry = await page.evaluate(() => ({
     state: window.__studyLogRecoveryTest,
     recovery: sessionStorage.getItem("study-log.recovery.v1"),
@@ -278,6 +386,7 @@ try {
       ),
     { timeout: 30_000 },
   );
+  console.log("PASS Study Log retry action restored after the second reload.");
   const restoredRetryId = await page.evaluate(() => {
     const state = window.__studyLogRecoveryTest;
     const markers = JSON.parse(sessionStorage.getItem("study-log.recovery.v1") ?? "[]");
@@ -294,4 +403,6 @@ try {
   );
 } finally {
   await browser.close();
+  await qaRun.checkBrowserGuards();
 }
+});

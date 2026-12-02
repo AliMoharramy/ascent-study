@@ -5,6 +5,7 @@ import { appendEvent } from "@/events/store";
 import { gameDay } from "@/lib/time";
 import { runBackup } from "@/server/backup";
 import { dispatchReminders } from "@/server/notify";
+import { enforceQaRequestProof } from "@/server/qaIsolation";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -23,6 +24,10 @@ function authorized(req: Request): boolean {
  * Jobs: `reminders` (opt-in dispatch) and `backup` (verified, encrypted archive in private Blob).
  */
 export async function GET(req: Request, { params }: { params: Promise<{ job: string }> }) {
+  const qaProofError = await enforceQaRequestProof(req, getDb);
+  if (qaProofError) {
+    return Response.json({ error: { code: "qa_isolation", message: qaProofError.message } }, { status: qaProofError.status });
+  }
   if (!authorized(req)) {
     return Response.json({ error: { code: "unauthorized", message: "Invalid cron secret" } }, { status: 401 });
   }

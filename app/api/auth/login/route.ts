@@ -5,6 +5,7 @@ import { appendEvent } from "@/events/store";
 import { login } from "@/server/auth";
 import { CSRF_COOKIE, SESSION_COOKIE, cookieOptions, errorResponse, json } from "@/server/http";
 import { takeToken } from "@/server/ratelimit";
+import { enforceQaMutationProof } from "@/server/qaIsolation";
 
 const input = z.object({ username: z.string().min(1).max(64), password: z.string().min(1).max(256) });
 
@@ -15,6 +16,8 @@ export async function POST(req: Request) {
     const limit = takeToken(`login:${ip}`, 10, 1);
     if (!limit.ok) return json({ error: { code: "rate_limited", message: `Too many attempts from this network. Retry in ${limit.retryAfterSec}s.` } }, 429);
     const { username, password } = input.parse(await req.json());
+    const qaProofError = await enforceQaMutationProof(req, getDb, { username });
+    if (qaProofError) return json({ error: { code: "qa_isolation", message: qaProofError.message } }, qaProofError.status);
     const db = getDb();
     const r = await login(db, username, password, req.headers.get("user-agent") ?? undefined);
     if (!r.ok) {

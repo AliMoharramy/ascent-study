@@ -1,26 +1,22 @@
-// Reproducible, local-only browser regressions for Today V2.
+// Reproducible, disposable-environment browser regressions for Today V2.
 // Usage: npm run test:browser:today-v2 -- --case all
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
-import { connectLocalAppDb, gameDayForAccount, localAccount, seedTodayVisualFixtures } from "./today-v2-test-fixtures.mjs";
+import { gameDayForAccount, seedTodayVisualFixtures } from "./today-v2-test-fixtures.mjs";
+import { ensureTemporaryOnboarding, parseQaArgs, withQaRun } from "./qa-isolation.mjs";
 
-const args = process.argv.slice(2);
-const flag = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
-const base = flag("--base", process.env.QA_BASE ?? "http://127.0.0.1:3000").replace(/\/$/, "");
-const testCase = flag("--case", "all");
-const captureStates = flag("--capture-states", null);
-const captureScenarios = flag("--capture-scenarios", null)?.split(",").filter(Boolean) ?? null;
-const captureOnly = args.includes("--capture-only");
-const captureContextual = args.includes("--capture-contextual");
-const user = process.env.QA_USER ?? "demo";
-const password = process.env.QA_PASSWORD ?? "demo-password-123";
+const invocation = parseQaArgs();
+const options = invocation.values;
+await withQaRun({ env: invocation.env }, async (qaRun) => {
+const base = invocation.config.appBaseUrl;
+const testCase = options.case ?? "all";
+const captureStates = options.capture_states ?? null;
+const captureScenarios = options.capture_scenarios?.split(",").filter(Boolean) ?? null;
+const captureOnly = options.capture_only ?? false;
+const captureContextual = options.capture_contextual ?? false;
 const browserPath = process.env.CHROME_PATH ?? "C:/Program Files/Google/Chrome/Application/chrome.exe";
-const host = new URL(base).hostname;
-if (!(host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.endsWith(".localhost"))) {
-  throw new Error(`Refusing to mutate a non-local account at ${host}.`);
-}
 if (!(testCase === "all" || testCase === "focus-sync" || testCase === "interactions" || testCase === "state-matrix" || testCase === "contextual" || testCase === "concurrency")) {
   throw new Error("--case must be all, focus-sync, interactions, state-matrix, contextual, or concurrency.");
 }
@@ -31,22 +27,44 @@ if (captureOnly && (!captureStates || testCase !== "state-matrix")) {
   throw new Error("--capture-only requires --case state-matrix and --capture-states before|after.");
 }
 
-const pool = connectLocalAppDb();
-const account = await localAccount(pool, user);
+const pool = { query: (...args) => qaRun.query(...args), fixtures: qaRun.fixtures, end: async () => {} };
+const account = qaRun.account;
+await ensureTemporaryOnboarding(qaRun);
 const originalRolloverHour = account.rollover_hour;
 const localHour = Number(new Intl.DateTimeFormat("en", { timeZone: account.timezone, hour: "2-digit", hourCycle: "h23" }).format(new Date()));
 // Keep disposable browser mutations on the account's current Game Day so task assertions see today's open quests.
 const testRolloverHour = Math.max(0, localHour - 1);
-await pool.query("UPDATE users SET rollover_hour = $2 WHERE id = $1", [account.id, testRolloverHour]);
-account.rollover_hour = testRolloverHour;
-const today = gameDayForAccount(account);
-const cleanupFixtures = await seedTodayVisualFixtures(pool, account.id, today);
+const today = gameDayForAccount({ ...account, rollover_hour: testRolloverHour });
+if (testCase === "all" || testCase === "state-matrix") {
+  const openLoopDate = addDaysIso(today, -1);
+  const openLoopFixtureId = `${qaRun.config.runId}-open-loop-${crypto.randomUUID()}`;
+  await qaRun.fixtures.insertDayClose({ id: openLoopFixtureId, date: openLoopDate });
+  qaRun.registerCleanup("remove run-owned Today V2 Open Loop fixture", async () => {
+    await qaRun.fixtures.deleteDayClose(openLoopFixtureId);
+  });
+  await qaRun.fixtures.updateDayClose({
+    id: openLoopFixtureId,
+    expected: { missedCore: true, rulesActive: true },
+    next: { missedCore: false, rulesActive: true },
+  });
+}
 let restoreRestDay = async () => {};
 let restoreCore = async () => {};
 let restoreQueues = async () => {};
 let restoreOpenLoop = async () => {};
-let restoreRollover = async () => { await pool.query("UPDATE users SET rollover_hour = $2 WHERE id = $1", [account.id, originalRolloverHour]); };
+let restoreRollover = async () => { await qaRun.fixtures.restoreRolloverHour(originalRolloverHour, testRolloverHour); };
 let originalTheme = null;
+
+qaRun.registerCleanup("restore Today V2 fixture snapshots", async () => {
+  await restoreQueues();
+  await restoreCore();
+  await restoreOpenLoop();
+  await restoreRestDay();
+});
+qaRun.registerCleanup("restore QA account rollover", restoreRollover);
+await qaRun.fixtures.setRolloverHour(originalRolloverHour, testRolloverHour);
+account.rollover_hour = testRolloverHour;
+await seedTodayVisualFixtures(pool, account.id, today, { runId: qaRun.config.runId, registerCleanup: qaRun.registerCleanup });
 
 function addDaysIso(day, offset) {
   const date = new Date(`${day}T12:00:00.000Z`);
@@ -61,18 +79,11 @@ let first = null;
 let secondContext = null;
 let second = null;
 try {
-  const login = await fetch(`${base}/api/auth/login`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username: user, password }),
-  });
-  if (!login.ok) throw new Error(`Login failed (${login.status}); seed a disposable local QA account first.`);
-  cookies = login.headers.getSetCookie().map((cookie) => {
-    const [pair] = cookie.split(";");
-    const split = pair.indexOf("=");
-    return { name: pair.slice(0, split), value: pair.slice(split + 1), url: base };
-  });
-  csrf = cookies.find(({ name }) => name === "ascent_csrf")?.value;
+  const login = await qaRun.login();
+  cookies = login.cookies;
+  csrf = login.csrf;
+  const preparedToday = await qaRun.fetch("/api/quests", { headers: { cookie: cookies.map(({ name, value }) => `${name}=${value}`).join("; ") } });
+  if (!preparedToday.ok) throw new Error(`Could not prepare the QA account's Today projection (HTTP ${preparedToday.status}).`);
   browser = await puppeteer.launch({
     executablePath: browserPath,
     headless: "new",
@@ -81,25 +92,142 @@ try {
   first = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   secondContext = await browser.createBrowserContext();
   second = await secondContext.newPage();
+  await qaRun.installBrowserGuard(first);
+  await qaRun.installBrowserGuard(second);
 } catch (error) {
-  await restoreRollover();
-  await cleanupFixtures();
   await secondContext?.close().catch(() => undefined);
   await browser?.close().catch(() => undefined);
-  await pool.end();
   throw error;
 }
+
+const cookieHeader = () => cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
+const qaProofHeaders = (request) => Object.fromEntries(
+  Object.entries(request.headers()).filter(([name]) => name.toLowerCase().startsWith("x-ascent-qa-")),
+);
+qaRun.registerCleanup("clean up run-owned focus sessions and receipts", async (context) => {
+  const runPrefix = `${qaRun.config.runId}:`;
+  const started = await context.query(
+    "SELECT f.id FROM focus_sessions f JOIN events e ON e.user_id = f.user_id AND e.type = 'focus.started' AND e.payload_json::jsonb ->> 'sessionId' = f.id AND left(e.client_request_id, length($2)) = $2 WHERE f.user_id = $1",
+    [account.id, runPrefix],
+  );
+  const ids = [...new Set(started.rows.map((row) => row.id).filter(Boolean))];
+  const manual = await context.query(`
+    SELECT e.id
+    FROM events e
+    WHERE e.user_id = $1 AND e.type = 'focus.manual' AND left(e.client_request_id, length($2)) = $2
+      AND NOT EXISTS (
+        SELECT 1 FROM events undone
+        WHERE undone.user_id = e.user_id AND undone.type = 'event.undone'
+          AND undone.payload_json::jsonb ->> 'targetId' = e.id
+      )
+  `, [account.id, runPrefix]);
+  for (const event of manual.rows) {
+    if (!(await context.isEventOwned(event.id))) throw new Error(`Manual focus receipt ${event.id} no longer has run-owned evidence.`);
+    const response = await context.fetch("/api/undo", {
+      method: "POST",
+      headers: { cookie: cookieHeader(), "content-type": "application/json", "x-csrf-token": csrf },
+      body: JSON.stringify({ eventId: event.id }),
+    });
+    if (!response.ok) throw new Error(`Could not undo run-owned manual focus receipt ${event.id} (HTTP ${response.status}).`);
+  }
+  if (!ids.length) return;
+  const sessions = await context.query(
+    "SELECT id, status FROM focus_sessions WHERE user_id = $1 AND id = ANY($2::text[])",
+    [account.id, ids],
+  );
+  for (const session of sessions.rows.filter((row) => ["running", "paused"].includes(row.status))) {
+    if (!(await context.isFocusSessionOwned(session.id))) throw new Error(`Focus session ${session.id} no longer has run-owned evidence.`);
+    const response = await context.fetch("/api/focus", {
+      method: "POST",
+      headers: { cookie: cookieHeader(), "content-type": "application/json", "x-csrf-token": csrf },
+      body: JSON.stringify({ action: "discard", expectedSessionId: session.id }),
+    });
+    if (!response.ok) throw new Error(`Could not discard owned focus session ${session.id} (HTTP ${response.status}).`);
+  }
+  const stopped = await context.query(`
+    SELECT e.id
+    FROM events e
+    WHERE e.user_id = $1
+      AND e.type IN ('focus.stopped', 'focus.manual')
+      AND e.payload_json::jsonb ->> 'sessionId' = ANY($2::text[])
+      AND NOT EXISTS (
+        SELECT 1 FROM events undone
+        WHERE undone.user_id = e.user_id AND undone.type = 'event.undone'
+          AND undone.payload_json::jsonb ->> 'targetId' = e.id
+      )
+  `, [account.id, ids]);
+  for (const event of stopped.rows) {
+    if (!(await context.isEventOwned(event.id))) throw new Error(`Focus receipt ${event.id} no longer has run-owned evidence.`);
+    const response = await context.fetch("/api/undo", {
+      method: "POST",
+      headers: { cookie: cookieHeader(), "content-type": "application/json", "x-csrf-token": csrf },
+      body: JSON.stringify({ eventId: event.id }),
+    });
+    if (!response.ok) throw new Error(`Could not undo run-owned focus receipt ${event.id} (HTTP ${response.status}).`);
+  }
+});
+qaRun.registerCleanup("restore QA account theme", async (context) => {
+  if (!originalTheme?.theme) return;
+  const response = await context.fetch("/api/prefs", {
+    method: "PATCH",
+    headers: { cookie: cookieHeader(), "content-type": "application/json", "x-csrf-token": csrf },
+    body: JSON.stringify({ theme: originalTheme.theme }),
+  });
+  if (!response.ok) throw new Error(`Could not restore the QA account theme (HTTP ${response.status}).`);
+});
+
 let rscRequests = 0;
 let focusGetRequests = 0;
 let focusPostRequests = 0;
+let latestFocusPostResponse = null;
 first.on("request", (request) => {
   if (new URL(request.url()).searchParams.has("_rsc")) rscRequests += 1;
   if (request.method() === "GET" && new URL(request.url()).pathname === "/api/focus") focusGetRequests += 1;
   if (request.method() === "POST" && new URL(request.url()).pathname === "/api/focus") focusPostRequests += 1;
 });
+first.on("response", async (response) => {
+  const request = response.request();
+  if (request.method() !== "POST" || new URL(request.url()).pathname !== "/api/focus") return;
+  let payload = null;
+  try { payload = await response.json(); } catch { /* Preserve status if the API does not return JSON. */ }
+  let action = null;
+  try { action = JSON.parse(request.postData() ?? "{}").action ?? null; } catch { /* Keep response diagnostics bounded. */ }
+  latestFocusPostResponse = {
+    status: response.status(),
+    action,
+    errorCode: payload?.error?.code ?? null,
+    errorMessage: payload?.error?.message ?? null,
+    sessionStatus: payload?.session?.status ?? null,
+  };
+});
 
 async function request(page, path, body) {
-  return await page.evaluate(async ({ path, body, csrfToken }) => {
+  let requestBody = body;
+  if (path === "/api/focus" && body?.action && body.action !== "start") {
+    const current = await page.evaluate(async () => {
+      const response = await fetch("/api/focus", { credentials: "same-origin" });
+      return response.ok ? response.json() : null;
+    });
+    const sessionId = body.expectedSessionId ?? body.sessionId ?? current?.session?.id;
+    if (sessionId && !(await qaRun.isFocusSessionOwned(sessionId))) {
+      const evidence = await qaRun.query(`
+        SELECT f.id IS NOT NULL AS session_exists,
+               e.id IS NOT NULL AS start_event_exists,
+               left(e.client_request_id, length($2)) = $2 AS run_scoped
+        FROM public.focus_sessions f
+        LEFT JOIN public.events e ON e.user_id = f.user_id AND e.type = 'focus.started'
+          AND e.payload_json::jsonb ->> 'sessionId' = f.id
+        WHERE f.user_id = $1 AND f.id = $3
+        LIMIT 1
+      `, [account.id, `${qaRun.config.runId}:`, sessionId]);
+      const state = evidence.rows[0] ?? { session_exists: false, start_event_exists: false, run_scoped: false };
+      throw new Error(`Refusing to mutate a focus session without persisted ownership evidence (action=${body.action}; session=${Boolean(state.session_exists)}; startEvent=${Boolean(state.start_event_exists)}; runScoped=${Boolean(state.run_scoped)}).`);
+    }
+    if (["pause", "resume", "stop", "discard", "idle"].includes(body.action) && !sessionId) throw new Error("Refusing a focus mutation without an expected session ID.");
+    if (["pause", "resume", "stop", "discard", "idle"].includes(body.action)) requestBody = { ...body, expectedSessionId: sessionId };
+    if (body.action === "complete-block" && !(await qaRun.isFocusSessionOwned(body.sessionId))) throw new Error("Refusing to complete a focus session without persisted ownership evidence.");
+  }
+  const result = await page.evaluate(async ({ path, body, csrfToken }) => {
     const response = await fetch(path, {
       method: body ? "POST" : "GET",
       credentials: "same-origin",
@@ -107,7 +235,8 @@ async function request(page, path, body) {
       body: body ? JSON.stringify(body) : undefined,
     });
     return { ok: response.ok, status: response.status, payload: await response.json() };
-  }, { path, body, csrfToken: csrf });
+  }, { path, body: requestBody, csrfToken: csrf });
+  return result;
 }
 
 const focusState = async (page) => (await request(page, "/api/focus")).payload;
@@ -141,7 +270,12 @@ async function verifyFocusSync() {
   const idle = await focusState(second);
   assert.equal(idle.session, null, "use an idle disposable QA account for this regression");
   const readOverview = async () => Number((await first.$eval(".today-overview", (element) => element.innerText)).match(/RECORDED FOCUS\s*\/\s*GOAL\s*(\d+)/i)?.[1]);
-  const readCoreProgress = async () => Number((await first.$eval(".today-core", (element) => element.innerText)).match(/Core progress\s*(\d+(?:\.\d+)?)\s*\//i)?.[1]);
+  const readCoreProgress = async () => {
+    const text = await first.$eval(".today-core", (element) => element.innerText);
+    const match = text.match(/Core progress\s*(\d+(?:\.\d+)?)\s*\//i);
+    assert.ok(match, `Core progress is present in the Today projection: ${text}`);
+    return Number(match[1]);
+  };
   const readDatabaseProjection = async () => {
     const recorded = await pool.query(
       "SELECT COALESCE(sum(minutes), 0)::int AS minutes FROM focus_sessions WHERE user_id = $1 AND game_day = $2 AND status = 'ended'",
@@ -176,16 +310,36 @@ async function verifyFocusSync() {
     assert.ok(focusGetRequests > count, "visibility synchronization polls the server-owned session");
     await new Promise((resolve) => setTimeout(resolve, 300));
   };
+  const waitForProjectionValue = async (label, selector, pattern, expected) => {
+    try {
+      await first.waitForFunction(({ target, expression, value }) => {
+        const match = (document.querySelector(target)?.innerText ?? "").match(new RegExp(expression, "i"));
+        return match !== null && Number(match[1]) === value;
+      }, { timeout: 12_000 }, { target: selector, expression: pattern, value: expected });
+    } catch {
+      const state = await first.evaluate(async ({ target, expression }) => {
+        const element = document.querySelector(target);
+        const match = (document.querySelector(target)?.innerText ?? "").match(new RegExp(expression, "i"));
+        let apiStatus = null;
+        try { apiStatus = (await fetch("/api/quests", { credentials: "same-origin" })).status; } catch { /* Keep diagnostics bounded to rendered status. */ }
+        return {
+          observed: match ? Number(match[1]) : null,
+          selectorPresent: Boolean(element),
+          mainPresent: Boolean(document.querySelector("main")),
+          notFound: /not found|404|sign in|not signed in/i.test(document.body?.innerText ?? ""),
+          apiStatus,
+        };
+      }, { target: selector, expression: pattern }).catch(() => null);
+      throw new Error(`${label} projection did not refresh: expected ${expected}, state ${JSON.stringify(state)}, page ${first.url()}.`);
+    }
+  };
 
   async function finishExternalBlock(label) {
     const started = await request(second, "/api/focus", { action: "start", kind: "video", clientRequestId: `today-v2-r2-${label}-${crypto.randomUUID()}` });
     assert.equal(started.ok, true, `second browser starts an external focus session (HTTP ${started.status})`);
     const sessionId = started.payload.session?.id;
     assert.ok(sessionId, "the external browser receives the server-owned session ID");
-    const backdated = await pool.query(
-      "UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2 AND status = 'running'",
-      [sessionId, account.id],
-    );
+    const backdated = await qaRun.fixtures.backdateFocusSession(sessionId, 26);
     assert.equal(backdated.rowCount, 1, "the local fixture contains the new running session");
     const stopped = await request(second, "/api/focus", { action: "stop" });
     assert.equal(stopped.ok, true, `second browser completes the focus session (HTTP ${stopped.status})`);
@@ -211,7 +365,7 @@ async function verifyFocusSync() {
       assert.equal(next.ok, true, `a following ${followup} session starts (HTTP ${next.status})`);
       nextSession = next.payload.session;
       assert.ok(nextSession?.id, "the following session keeps a server-owned identity");
-      await pool.query("UPDATE focus_sessions SET started_at = NOW() - INTERVAL '8 minutes' WHERE id = $1 AND user_id = $2", [nextSession.id, account.id]);
+      await qaRun.fixtures.backdateFocusSession(nextSession.id, 8);
       if (followup === "paused") {
         const paused = await request(second, "/api/focus", { action: "pause" });
         assert.equal(paused.payload.session?.status, "paused");
@@ -222,19 +376,14 @@ async function verifyFocusSync() {
     await first.bringToFront();
     await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await waitForRscCount(beforeRsc);
-    await first.waitForFunction((value) => {
-      const text = document.querySelector(".today-overview")?.innerText ?? "";
-      return Number(text.match(/RECORDED FOCUS\s*\/\s*GOAL\s*(\d+)/i)?.[1]) === value;
-    }, { timeout: 12_000 }, expected.recorded);
-    await first.waitForFunction((value) => {
-      const text = document.querySelector(".today-core")?.innerText ?? "";
-      return Number(text.match(/Core progress\s*(\d+(?:\.\d+)?)\s*\//i)?.[1]) === value;
-    }, { timeout: 12_000 }, expected.core);
+    await waitForProjectionValue("Daily Overview", ".today-overview", "RECORDED FOCUS\\s*\\/\\s*GOAL\\s*(\\d+)", expected.recorded);
+    await waitForProjectionValue("Core Mission", ".today-core", "Core progress\\s*(\\d+(?:\\.\\d+)?)\\s*\\/", expected.core);
     assert.equal(await readOverview(), expected.recorded, "Daily Overview equals persisted completed-session minutes");
     assert.equal(await readCoreProgress(), expected.core, "Core Mission equals the server's refreshed quest progress");
     assert.deepEqual(await readWeek(), expectedWeek, "weekly totals and active days equal completed sessions only");
     assert.ok(expected.recorded > beforeRecorded, "completed external focus advances persisted recorded progress");
-    assert.ok(expected.core > beforeCore, "completed external focus advances the server-owned Core projection");
+    assert.ok(expected.core > beforeCore,
+      `completed external focus advances the server-owned Core projection (${beforeCore} → ${expected.core}; recorded ${beforeRecorded} → ${expected.recorded}; day ${today})`);
 
     if (nextSession) {
       const visibleFocus = await first.$eval(".today-focus", (element) => element.innerText);
@@ -467,7 +616,7 @@ async function verifyTodayMutationSerialization() {
           mutationClaimed = true;
           const forwarded = await fetch(intercepted.url(), {
             method: "POST",
-            headers: { cookie: cookieHeader, "x-csrf-token": csrf, "content-type": "application/json" },
+            headers: { ...qaProofHeaders(intercepted), cookie: cookieHeader, "x-csrf-token": csrf, "content-type": "application/json" },
             body: intercepted.postData(),
           });
           heldMutation = { intercepted, status: forwarded.status, body: await forwarded.text() };
@@ -483,7 +632,7 @@ async function verifyTodayMutationSerialization() {
         url.searchParams.get("sessionId") === reconciliationSessionId
       ) {
         reconciliationClaimed = true;
-        const forwarded = await fetch(intercepted.url(), { headers: { cookie: cookieHeader } });
+        const forwarded = await fetch(intercepted.url(), { headers: { ...qaProofHeaders(intercepted), cookie: cookieHeader } });
         heldReconciliation = { intercepted, status: forwarded.status, body: await forwarded.text() };
         resolveReconciliation();
         return;
@@ -596,17 +745,59 @@ async function verifyTodayMutationSerialization() {
   } finally {
     await stopHeld.cleanup();
   }
-  await first.waitForSelector('.today-focus [data-reason-code="confirmed-focus-completion"]', { timeout: 5_000 });
+  try {
+    await first.waitForSelector('.today-focus [data-reason-code="confirmed-focus-completion"]', { timeout: 5_000 });
+  } catch {
+    const state = await first.evaluate(async (sessionId) => {
+      let reconciliation = null;
+      let current = null;
+      try { reconciliation = await (await fetch(`/api/focus?sessionId=${encodeURIComponent(sessionId)}`)).json(); } catch { /* Report the rendered state when the API is unavailable. */ }
+      try { current = await (await fetch("/api/focus")).json(); } catch { /* Report the rendered state when the API is unavailable. */ }
+      const focus = document.querySelector(".today-focus");
+      return {
+        recommendationReason: focus?.querySelector("[data-reason-code]")?.getAttribute("data-reason-code") ?? null,
+        recommendationAction: focus?.querySelector("[data-action-id]")?.getAttribute("data-action-id") ?? null,
+        text: (focus?.innerText ?? "").slice(0, 500),
+        completion: reconciliation?.completion ?? null,
+        currentSession: current?.session ? { id: current.session.id, status: current.session.status } : null,
+      };
+    }, sessionA.id).catch(() => null);
+    throw new Error(`Today Finish completion receipt did not render: ${JSON.stringify(state)}`);
+  }
   assert.equal((await focusState(second)).session, null, "Finish reconciliation leaves no open session");
 
   // Discard also uses a synchronous guard even when both clicks land before React disables the button.
+  await first.waitForSelector("#focus-start:not(:disabled)", { timeout: 5_000 });
   await first.evaluate(() => {
     window.__r2OriginalConfirm = window.confirm;
     window.confirm = () => true;
   });
   try {
+    const beforeDiscardStart = focusPostRequests;
     await first.click("#focus-start");
-    await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+    try {
+      await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+    } catch {
+      const state = await first.evaluate(async () => {
+        let current = null;
+        let status = null;
+        try {
+          const response = await fetch("/api/focus");
+          status = response.status;
+          current = await response.json();
+        } catch { /* Include the rendered UI even when the API request fails. */ }
+        const start = document.querySelector("#focus-start");
+        return {
+          start: start ? { disabled: start.disabled, text: start.innerText, connected: start.isConnected } : null,
+          focusText: document.querySelector(".today-focus")?.innerText.slice(0, 500) ?? null,
+          alerts: [...document.querySelectorAll('[role="alert"]')].map((item) => item.textContent?.trim()).filter(Boolean),
+          apiStatus: status,
+          session: current?.session ? { id: current.session.id, status: current.session.status } : null,
+        };
+      }).catch((error) => ({ evaluationError: String(error).slice(0, 240) }));
+      const serverState = await focusState(second).catch((error) => ({ diagnosticError: String(error).slice(0, 240) }));
+      throw new Error(`Today post-Finish Start did not reach running state: ${JSON.stringify({ postCount: focusPostRequests - beforeDiscardStart, postResponse: latestFocusPostResponse, serverState, pageUrl: first.url(), state })}`);
+    }
     const discardedSession = (await focusState(second)).session;
     const discardHeld = await holdFocusAction("discard", discardedSession.id);
     const beforeDiscard = focusPostRequests;
@@ -657,7 +848,7 @@ async function verifyTodayMutationSerialization() {
           if (failure === "conflict") {
             const response = await fetch(intercepted.url(), {
               method: "POST",
-              headers: { cookie: cookieHeader, "x-csrf-token": csrf, "content-type": "application/json" },
+              headers: { ...qaProofHeaders(intercepted), cookie: cookieHeader, "x-csrf-token": csrf, "content-type": "application/json" },
               body: intercepted.postData(),
             });
             resolveAttempt({ request: intercepted, status: response.status, body: await response.text() });
@@ -758,7 +949,7 @@ async function verifyDelayedReconciliationAndHandoff() {
           assert.equal(payload.expectedSessionId, sessionA.id, `${mode} stop binds to session A`);
           const forwarded = await fetch(`${base}/api/focus`, {
             method: "POST",
-            headers: { cookie: cookieHeader, "x-csrf-token": csrf, "content-type": "application/json" },
+            headers: { ...qaProofHeaders(intercepted), cookie: cookieHeader, "x-csrf-token": csrf, "content-type": "application/json" },
             body: intercepted.postData(),
           });
           assert.equal(forwarded.status, 200, `${mode} stop reaches the server once`);
@@ -777,7 +968,7 @@ async function verifyDelayedReconciliationAndHandoff() {
         url.pathname === "/api/focus" &&
         url.searchParams.get("sessionId") === sessionA.id
       ) {
-        const response = await fetch(intercepted.url(), { headers: { cookie: cookieHeader } });
+        const response = await fetch(intercepted.url(), { headers: { ...qaProofHeaders(intercepted), cookie: cookieHeader } });
         heldReconcileBody = await response.text();
         heldReconcile = intercepted;
         resolveHeld();
@@ -887,10 +1078,9 @@ async function verifyPrimaryTaskProjection() {
   );
   assert.ok(original.rowCount > 0, "the local Today fixture includes open primary quests");
   try {
-    await pool.query(
-      "UPDATE quests SET tier_done = 'standard' WHERE user_id = $1 AND date = $2 AND status = 'open'",
-      [account.id, today],
-    );
+    for (const row of original.rows) {
+      await qaRun.fixtures.setQuestTier({ id: row.id, expected: row.tier_done, next: "standard", status: "open" });
+    }
     await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
     await first.$eval(".today-close", (element) => { element.open = true; });
     const count = await first.$eval(".today-close dl", (list) => {
@@ -907,7 +1097,7 @@ async function verifyPrimaryTaskProjection() {
     }
   } finally {
     for (const row of original.rows) {
-      await pool.query("UPDATE quests SET tier_done = $2 WHERE id = $1", [row.id, row.tier_done]);
+      await qaRun.fixtures.restoreQuestTier({ id: row.id, original: row.tier_done, expectedCurrent: "standard", status: "open" });
     }
     await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
   }
@@ -923,10 +1113,7 @@ async function verifyDelayedAutomaticCompletion() {
     else await first.click("#focus-start");
     await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
     const sessionA = (await focusState(first)).session;
-    await pool.query(
-      "UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2 AND status = 'running'",
-      [sessionA.id, account.id],
-    );
+    await qaRun.fixtures.backdateFocusSession(sessionA.id, 26);
     let heldBlockResponse = null;
     let heldBlockBody = null;
     let resolveBlock;
@@ -943,7 +1130,7 @@ async function verifyDelayedAutomaticCompletion() {
           assert.equal(payload.sessionId, sessionA.id, `${mode} automatic block completion targets session A`);
           const forwarded = await fetch(`${base}/api/focus`, {
             method: "POST",
-            headers: { cookie: cookieHeader, "x-csrf-token": csrf, "content-type": "application/json" },
+            headers: { ...qaProofHeaders(intercepted), cookie: cookieHeader, "x-csrf-token": csrf, "content-type": "application/json" },
             body: intercepted.postData(),
           });
           assert.equal(forwarded.status, 200, `${mode} automatic block is persisted before its response is delayed`);
@@ -997,6 +1184,14 @@ async function verifyDelayedAutomaticCompletion() {
 async function verifyLongBilingualTextStress() {
   await first.goto(`${base}/today`, { waitUntil: "networkidle0" });
   if (!originalTheme) originalTheme = await first.evaluate(async () => (await fetch("/api/prefs")).json());
+  const reloadWithRunningFocus = async () => {
+    // The running session keeps polling, so networkidle0 cannot settle while this case is active.
+    await first.reload({ waitUntil: "domcontentloaded" });
+    await first.waitForFunction(() =>
+      [...(document.querySelector(".today-focus")?.querySelectorAll("button") ?? [])]
+        .some((button) => button.textContent.includes("Pause")),
+    { timeout: 10_000 });
+  };
   const longTitle = "مرور آزمون‌های مهم و برنامه‌ریزی جلسه مطالعه برای فردا · English assessment preparation, review strategy, and a carefully planned focus session across several demanding topics.";
   assert.ok(longTitle.length <= 200, "bilingual text stays within the persisted task-title limit");
   const started = await request(second, "/api/focus", {
@@ -1005,7 +1200,7 @@ async function verifyLongBilingualTextStress() {
     taskTitle: longTitle,
     clientRequestId: `today-v2-bilingual-${crypto.randomUUID()}`,
   });
-  assert.equal(started.ok, true, "the bilingual focus task starts on the local demo account");
+  assert.equal(started.ok, true, "the bilingual focus task starts on the dedicated QA account");
   const sessionId = started.payload.session.id;
   try {
     for (const theme of ["cream", "night"]) {
@@ -1020,7 +1215,7 @@ async function verifyLongBilingualTextStress() {
       assert.equal(themeResult, true, `${theme} theme is applied for the text stress case`);
       for (const width of [360, 390]) {
         await first.setViewport({ width, height: 844, deviceScaleFactor: 1 });
-        await first.reload({ waitUntil: "networkidle0" });
+        await reloadWithRunningFocus();
         const layout = await first.evaluate(() => {
           const focus = document.querySelector(".today-focus");
           const title = focus?.querySelector('section[aria-label="Focus session"] p[dir="auto"]');
@@ -1141,7 +1336,7 @@ async function verifyContextualRecommendations() {
   assert.equal(await completionRecommendationId(), null, "ordinary discard does not create a completion suggestion");
 
   const autoCompleted = await startFromToday("video");
-  await pool.query("UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2", [autoCompleted.id, account.id]);
+  await qaRun.fixtures.backdateFocusSession(autoCompleted.id, 26);
   await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await first.waitForSelector(".today-focus [data-action-id='post-learning']", { timeout: 10_000 });
   const exactReceipt = await request(first, `/api/focus?sessionId=${encodeURIComponent(autoCompleted.id)}`);
@@ -1150,7 +1345,7 @@ async function verifyContextualRecommendations() {
   await dismissRecommendation();
 
   const discardCompleted = await startFromToday("tests");
-  await pool.query("UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2", [discardCompleted.id, account.id]);
+  await qaRun.fixtures.backdateFocusSession(discardCompleted.id, 26);
   const blockDiscardDialog = new Promise((resolve) => first.once("dialog", (dialog) => void dialog.accept().then(resolve)));
   await first.click('.today-focus button[title="Discard session"]');
   await blockDiscardDialog;
@@ -1163,6 +1358,11 @@ async function verifyContextualRecommendations() {
   assert.equal(newSession.ok, true);
   await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
+  await first.waitForFunction(() => {
+    const recommendation = document.querySelector(".today-focus [aria-label='Archie recommendation']");
+    return recommendation?.getAttribute("data-action-id") === "focus-running" &&
+      recommendation?.getAttribute("data-reason-code") === "active-session";
+  }, { timeout: 5_000 });
   assert.equal(await completionRecommendationId(), null, "a newer session suppresses the prior completion suggestion");
   await request(second, "/api/focus", { action: "discard" });
   await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -1472,10 +1672,7 @@ async function completeBlockInFullscreen(kind) {
   assert.equal(started.postCount, 1, `${kind} Start sends one mutation`);
   const session = (await focusState(first)).session;
   assert.equal(session?.kind, kind, `${kind} selection is persisted on the server`);
-  const backdated = await pool.query(
-    "UPDATE focus_sessions SET started_at = NOW() - INTERVAL '26 minutes' WHERE id = $1 AND user_id = $2 AND status = 'running'",
-    [session.id, account.id],
-  );
+  const backdated = await qaRun.fixtures.backdateFocusSession(session.id, 26);
   assert.equal(backdated.rowCount, 1, `${kind} fixture is backdated to the ordinary completed-block threshold`);
   await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await first.waitForSelector('main [data-reason-code="confirmed-focus-completion"]', { timeout: 10_000 });
@@ -1564,18 +1761,16 @@ async function verifyStateMatrix() {
   const yesterday = addDaysIso(today, -1);
   const previousClose = await pool.query("SELECT id, missed_core, rules_active FROM day_closes WHERE user_id = $1 AND date = $2 LIMIT 1", [account.id, yesterday]);
   if (previousClose.rows[0]) {
-    await pool.query("UPDATE day_closes SET missed_core = TRUE, rules_active = TRUE WHERE id = $1", [previousClose.rows[0].id]);
+    const original = { missedCore: previousClose.rows[0].missed_core, rulesActive: previousClose.rows[0].rules_active };
+    const temporary = { missedCore: true, rulesActive: true };
     restoreOpenLoop = async () => {
-      await pool.query("UPDATE day_closes SET missed_core = $2, rules_active = $3 WHERE id = $1", [previousClose.rows[0].id, previousClose.rows[0].missed_core, previousClose.rows[0].rules_active]);
+      await qaRun.fixtures.restoreDayClose({ id: previousClose.rows[0].id, original, expectedCurrent: temporary });
     };
+    await qaRun.fixtures.updateDayClose({ id: previousClose.rows[0].id, expected: original, next: temporary });
   } else {
-    const id = `today-v2-r1-open-loop-${crypto.randomUUID()}`;
-    await pool.query(
-      `INSERT INTO day_closes (id, user_id, date, core_tier, penalty_total, standard_day, seed_day, missed_core, shield_used, life_event, rules_active, json, created_at)
-       VALUES ($1, $2, $3, NULL, 0, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, '{}', NOW())`,
-      [id, account.id, yesterday],
-    );
-    restoreOpenLoop = async () => { await pool.query("DELETE FROM day_closes WHERE id = $1", [id]); };
+    const id = `${qaRun.config.runId}-open-loop-${crypto.randomUUID()}`;
+    restoreOpenLoop = async () => { await qaRun.fixtures.deleteDayClose(id); };
+    await qaRun.fixtures.insertDayClose({ id, date: yesterday });
   }
   await first.reload({ waitUntil: "networkidle0" });
   const guidance = await first.$eval('.today-focus [aria-label="Archie recommendation"]', (element) => ({
@@ -1591,30 +1786,27 @@ async function verifyStateMatrix() {
   await restoreOpenLoop();
   restoreOpenLoop = async () => {};
 
-  const priorRest = await pool.query("SELECT json FROM kv WHERE user_id = $1 AND key = 'rest.days'", [account.id]);
-  await pool.query(
-    `INSERT INTO kv (user_id, key, json, updated_at) VALUES ($1, 'rest.days', $2, NOW())
-     ON CONFLICT (user_id, key) DO UPDATE SET json = EXCLUDED.json, updated_at = NOW()`,
-    [account.id, JSON.stringify([today])],
-  );
+  const priorRest = await pool.query("SELECT json, updated_at::text AS updated_at FROM kv WHERE user_id = $1 AND key = 'rest.days'", [account.id]);
+  const priorRestSnapshot = priorRest.rows[0] ?? null;
+  const nextRestJson = JSON.stringify([today]);
+  const nextRestUpdatedAt = new Date().toISOString();
+  const expectedRest = { json: nextRestJson, updated_at: nextRestUpdatedAt };
   restoreRestDay = async () => {
-    if (priorRest.rows[0]) {
-      await pool.query("UPDATE kv SET json = $2, updated_at = NOW() WHERE user_id = $1 AND key = 'rest.days'", [account.id, priorRest.rows[0].json]);
-    } else {
-      await pool.query("DELETE FROM kv WHERE user_id = $1 AND key = 'rest.days'", [account.id]);
-    }
+    await qaRun.fixtures.restoreKv({ key: "rest.days", expectedCurrent: expectedRest, before: priorRestSnapshot });
   };
+  await qaRun.fixtures.setKv({ key: "rest.days", expected: priorRestSnapshot, nextJson: nextRestJson, updatedAt: nextRestUpdatedAt });
   await first.reload({ waitUntil: "networkidle0" });
   verifyState(/Rest Day/.test(await first.$eval(".today-mode", (element) => element.innerText)), "Rest Day is shown");
   await captureState("rest-day");
   await restoreRestDay();
   restoreRestDay = async () => {};
 
-  const changedCore = await pool.query("UPDATE quests SET kind = 'side' WHERE user_id = $1 AND date = $2 AND kind = 'core' RETURNING id", [account.id, today]);
-  assert.ok(changedCore.rowCount > 0, "the populated local QA account starts with a Core quest");
+  const changedCore = await pool.query("SELECT id, kind FROM quests WHERE user_id = $1 AND date = $2 AND kind = 'core'", [account.id, today]);
+  assert.ok(changedCore.rows.length > 0, "the populated local QA account starts with a Core quest");
   restoreCore = async () => {
-    await pool.query("UPDATE quests SET kind = 'core' WHERE id = ANY($1::text[])", [changedCore.rows.map((row) => row.id)]);
+    for (const row of changedCore.rows) await qaRun.fixtures.restoreQuestKind({ id: row.id, original: row.kind, expectedCurrent: "side" });
   };
+  for (const row of changedCore.rows) await qaRun.fixtures.setQuestKind({ id: row.id, expected: row.kind, next: "side" });
   await first.reload({ waitUntil: "networkidle0" });
   verifyState(/No Core mission today/i.test(await first.$eval(".today-core", (element) => element.innerText)), "no-Core state is shown");
   await captureState("no-core");
@@ -1622,15 +1814,19 @@ async function verifyStateMatrix() {
   restoreCore = async () => {};
 
   const adaptive = await pool.query("SELECT id, due_on FROM review_cards WHERE user_id = $1 AND due_on <= $2", [account.id, today]);
-  await pool.query("UPDATE review_cards SET due_on = $3 WHERE user_id = $1 AND due_on <= $2", [account.id, today, "2999-01-01"]);
-  const fixed = await pool.query("UPDATE study_log_reviews SET status = 'canceled' WHERE user_id = $1 AND status = 'pending' AND due_on <= $2 RETURNING id", [account.id, today]);
+  const fixed = await pool.query("SELECT id, status FROM study_log_reviews WHERE user_id = $1 AND status = 'pending' AND due_on <= $2", [account.id, today]);
   restoreQueues = async () => {
     for (const row of adaptive.rows) {
       const dueOn = row.due_on instanceof Date ? row.due_on.toISOString().slice(0, 10) : String(row.due_on).slice(0, 10);
-      await pool.query("UPDATE review_cards SET due_on = $2 WHERE id = $1", [row.id, dueOn]);
+      await qaRun.fixtures.restoreReviewCardDueOn({ id: row.id, original: dueOn, expectedCurrent: "2999-01-01" });
     }
-    for (const row of fixed.rows) await pool.query("UPDATE study_log_reviews SET status = 'pending' WHERE id = $1", [row.id]);
+    for (const row of fixed.rows) await qaRun.fixtures.restoreStudyLogReviewStatus({ id: row.id, original: row.status, expectedCurrent: "canceled" });
   };
+  for (const row of adaptive.rows) {
+    const dueOn = row.due_on instanceof Date ? row.due_on.toISOString().slice(0, 10) : String(row.due_on).slice(0, 10);
+    await qaRun.fixtures.setReviewCardDueOn({ id: row.id, expected: dueOn, next: "2999-01-01" });
+  }
+  for (const row of fixed.rows) await qaRun.fixtures.setStudyLogReviewStatus({ id: row.id, expected: row.status, next: "canceled" });
   await first.reload({ waitUntil: "networkidle0" });
   const emptyQueue = await first.$eval(".today-queue", (element) => element.innerText);
   verifyState(/No adaptive cards are due/.test(emptyQueue), "the empty queue shows no adaptive cards due");
@@ -1657,14 +1853,18 @@ async function verifyStateMatrix() {
   };
   const started = await request(second, "/api/focus", { action: "start", kind: "video", clientRequestId: `today-v2-state-${crypto.randomUUID()}` });
   verifyState(started.ok, "the disposable account starts a focus session");
-  await pool.query("UPDATE focus_sessions SET started_at = NOW() - INTERVAL '8 minutes' WHERE id = $1 AND user_id = $2", [started.payload.session.id, account.id]);
-  await first.reload({ waitUntil: "networkidle0" });
+  await qaRun.fixtures.backdateFocusSession(started.payload.session.id, 8);
+  // Running and paused focus pages poll for session updates, so networkidle0 is not a stable
+  // navigation condition. Wait for the server-rendered status instead.
+  await first.reload({ waitUntil: "domcontentloaded" });
+  await first.waitForFunction(() => document.querySelector(".today-focus")?.innerText.includes("Running"), { timeout: 10_000 });
   verifyState(/Running/.test(await first.$eval(".today-focus", (element) => element.innerText)), "running focus is shown");
   verifyState(JSON.stringify(await weeklyFromPage()) === JSON.stringify(await weeklyFromDatabase()), "running elapsed time is excluded from the recorded weekly chart");
   await captureState("focus-running");
   const paused = await request(second, "/api/focus", { action: "pause" });
   verifyState(paused.ok, "the disposable account pauses the focus session");
-  await first.reload({ waitUntil: "networkidle0" });
+  await first.reload({ waitUntil: "domcontentloaded" });
+  await first.waitForFunction(() => document.querySelector(".today-focus")?.innerText.includes("Paused"), { timeout: 10_000 });
   verifyState(/Paused/.test(await first.$eval(".today-focus", (element) => element.innerText)), "paused focus is shown");
   verifyState(JSON.stringify(await weeklyFromPage()) === JSON.stringify(await weeklyFromDatabase()), "paused elapsed time is excluded from the recorded weekly chart");
   await captureState("focus-paused");
@@ -1688,11 +1888,13 @@ async function verifyStateMatrix() {
         order: focus.compareDocumentPosition(core) & Node.DOCUMENT_POSITION_FOLLOWING && core.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING,
         primaryVisible: !!rect && rect.top >= 0 && rect.bottom <= window.innerHeight,
         primaryLabel: button?.innerText.trim(),
+        primaryBounds: rect ? { top: rect.top, bottom: rect.bottom } : null,
+        viewportHeight: window.innerHeight,
       };
     });
     verifyState(mobile.noOverflow, `390×${height} has no horizontal overflow`);
     verifyState(mobile.order, "mobile semantic order is focus, Core, then Quick Actions");
-    verifyState(mobile.primaryVisible, `primary Start action is visible at 390×${height}`);
+    verifyState(mobile.primaryVisible, `primary Start action is visible at 390×${height} (${mobile.primaryLabel}; bounds ${JSON.stringify(mobile.primaryBounds)}; viewport ${mobile.viewportHeight}px)`);
   }
 
   await first.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
@@ -1707,7 +1909,7 @@ async function verifyStateMatrix() {
 }
 
 try {
-  assert.equal((await pool.query("SELECT count(*)::int AS n FROM users")).rows[0].n, 1, "use the single-account disposable local demo database");
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM users")).rows[0].n, 1, "the disposable database contains only the dedicated QA account");
   await first.setCookie(...cookies);
   await second.setCookie(...cookies);
   await first.goto(`${base}/today`, { waitUntil: "networkidle0", timeout: 45_000 });
@@ -1736,24 +1938,10 @@ try {
     await verifyContextualRecommendations();
   }
 } finally {
-  await restoreQueues();
-  await restoreCore();
-  await restoreOpenLoop();
-  await restoreRestDay();
-  await cleanupFixtures();
-  await restoreRollover();
-  if (originalTheme?.theme) {
-    await first.evaluate(async ({ csrfToken, theme }) => {
-      await fetch("/api/prefs", {
-        method: "PATCH",
-        headers: { "content-type": "application/json", "x-csrf-token": csrfToken },
-        body: JSON.stringify({ theme }),
-      });
-    }, { csrfToken: csrf, theme: originalTheme.theme }).catch(() => undefined);
+  try { await qaRun.checkBrowserGuards(); }
+  finally {
+    await secondContext?.close().catch(() => undefined);
+    await browser?.close().catch(() => undefined);
   }
-  const open = await focusState(second).catch(() => null);
-  if (open?.session) await request(second, "/api/focus", { action: "discard" }).catch(() => null);
-  await secondContext.close();
-  await browser.close();
-  await pool.end();
 }
+});

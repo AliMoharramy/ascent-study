@@ -18,6 +18,8 @@ import {
 import { FOCUS_BLOCK_MINUTES } from "@/domain/timer";
 import { gameDay } from "@/lib/time";
 import { afterLog } from "@/server/after";
+import { assertQaFocusSessionOwned, scopeQaClientRequestId } from "@/server/qaIsolation";
+import { ApiError } from "@/server/http";
 
 export const GET = api(async ({ db, userId, req, session }) => {
   const day = gameDay(new Date(), session.user.timezone, session.user.rolloverHour);
@@ -47,6 +49,15 @@ const action = z
 
 export const POST = api(async ({ db, userId, req, session }) => {
   const b = action.parse(await body(req));
+  if (b.action !== "start") {
+    const targetId = b.action === "complete-block" ? b.sessionId : b.expectedSessionId;
+    if (!targetId || !(await assertQaFocusSessionOwned(db, userId, req, targetId))) {
+      throw new ApiError(403, "qa_ownership", "The focus session is not owned by this QA run.");
+    }
+  }
+  if (b.action === "start") {
+    (b as Record<string, unknown>).clientRequestId = scopeQaClientRequestId(req, b.clientRequestId);
+  }
   const opts = { tz: session.user.timezone, rolloverHour: session.user.rolloverHour };
   let row;
   switch (b.action) {

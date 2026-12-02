@@ -27,16 +27,53 @@ function csp(nonce: string): string {
   ].join("; ");
 }
 
+function qaRequestTarget(actualUrl: URL, claimedTarget: string | null): string | null {
+  if (!claimedTarget) return `${actualUrl.pathname}${actualUrl.search}`;
+  if (!claimedTarget.startsWith("/") || claimedTarget.startsWith("//") || claimedTarget.includes("#")) return null;
+  const target = new URL(claimedTarget, actualUrl.origin);
+  if (target.origin !== actualUrl.origin || target.pathname !== actualUrl.pathname) return null;
+  if (target.search === actualUrl.search) return `${target.pathname}${target.search}`;
+
+  const targetParams = [...target.searchParams.entries()];
+  const actualParams = [...actualUrl.searchParams.entries()];
+  const rscParams = targetParams.filter(([name]) => name === "_rsc");
+  const remainingTargetParams = targetParams.filter(([name]) => name !== "_rsc");
+  if (actualUrl.search !== "" && rscParams.length !== 1) return null;
+  if (rscParams.length !== 1 || JSON.stringify(remainingTargetParams) !== JSON.stringify(actualParams)) return null;
+  return `${target.pathname}${target.search}`;
+}
+
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+  const incomingUrl = new URL(req.url);
+  const qaMarked = [...req.headers.keys()].some((name) => name.toLowerCase().startsWith("x-ascent-qa-"));
+  const qaConfigured = process.env.QA_ISOLATION_ENABLED === "true" && process.env.NODE_ENV === "development";
+  if (qaMarked && !qaConfigured) {
+    return new NextResponse("QA-marked requests are not accepted by this application instance.", {
+      status: 403,
+      headers: { "cache-control": "no-store" },
+    });
+  }
   if (pathname.startsWith("/api/")) return NextResponse.next();
 
   const nonce = btoa(crypto.randomUUID());
   const policy = csp(nonce);
   const h = new Headers(req.headers);
+  const requestTarget = qaMarked
+    ? qaRequestTarget(incomingUrl, req.headers.get("x-ascent-request-target"))
+    : `${incomingUrl.pathname}${incomingUrl.search}`;
+  if (qaMarked && requestTarget === null) {
+    return new NextResponse("QA request target does not match this route.", {
+      status: 403,
+      headers: { "cache-control": "no-store" },
+    });
+  }
   h.set("x-nonce", nonce);
   h.set("Content-Security-Policy", policy);
   h.set("x-pathname", pathname);
+  h.set("x-search", req.nextUrl.search);
+  h.set("x-ascent-request-target", requestTarget ?? `${incomingUrl.pathname}${incomingUrl.search}`);
+  h.set("x-ascent-request-method", req.method);
 
   if (!PUBLIC.some((p) => pathname === p || pathname.startsWith(`${p}/`)) && !req.cookies.get("ascent_session")) {
     const url = req.nextUrl.clone();

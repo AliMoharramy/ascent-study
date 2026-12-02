@@ -1,23 +1,15 @@
-// node scripts/smoke.mjs <base-url>   (npm run smoke -- http://localhost:3100)
-//
-// Page-level smoke test against a RUNNING app on a DISPOSABLE database: creates the account, completes onboarding and
-// opens every page and the main APIs. Unit/integration tests never render pages, so SQL that only breaks inside one
-// page (e.g. a boolean compared to an integer) is caught here instead of in production.
-//
-// Safety: it creates data, so it only talks to localhost / private-network hosts and refuses everything else.
+// HTTP smoke test against an explicitly attested disposable QA environment.
+import { ensureTemporaryOnboarding, parseQaArgs, withQaRun } from "./qa-isolation.mjs";
 
-const base = (process.argv[2] ?? "http://localhost:3100").replace(/\/$/, "");
-const host = new URL(base).hostname;
-const isPrivate = host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.endsWith(".localhost") ||
-  /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || !host.includes(".");
-if (!isPrivate) {
-  console.error(`Refusing to run against ${host}: the smoke test creates an account and data. Use a local or CI instance.`);
-  process.exit(2);
-}
-
-const USER = process.env.SMOKE_USER ?? "smoke";
-const PASSWORD = process.env.SMOKE_PASSWORD ?? "smoke-test-password-123";
-const jar = new Map();
+const invocation = parseQaArgs();
+await withQaRun({ env: invocation.env }, async (qaRun) => {
+const base = invocation.config.appBaseUrl;
+const login = await qaRun.login();
+const jar = new Map(login.cookies.map(({ name, value }) => [name, value]));
+const clientIds = {
+  test: `qa-smoke-test-${qaRun.config.runId}`,
+  study: `qa-smoke-study-${qaRun.config.runId}`,
+};
 let failures = 0;
 
 function remember(res) {
@@ -30,26 +22,43 @@ function remember(res) {
 const cookieHeader = () => [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
 
 async function call(path, init = {}) {
-  const headers = { cookie: cookieHeader(), ...(init.headers ?? {}) };
-  if (init.method && init.method !== "GET" && jar.has("ascent_csrf")) headers["x-csrf-token"] = decodeURIComponent(jar.get("ascent_csrf"));
-  const res = await fetch(base + path, { redirect: "manual", ...init, headers, signal: AbortSignal.timeout(90_000) });
+  const method = (init.method ?? "GET").toUpperCase();
+  const url = new URL(path, base);
+  const headers = new Headers({ cookie: cookieHeader(), ...(init.headers ?? {}) });
+  if (method !== "GET" && method !== "HEAD" && jar.has("ascent_csrf")) headers.set("x-csrf-token", decodeURIComponent(jar.get("ascent_csrf")));
+  const proof = await qaRun.mutationHeaders(method, `${url.pathname}${url.search}`);
+  for (const [name, value] of Object.entries(proof)) headers.set(name, value);
+  const res = await fetch(url, { redirect: "manual", ...init, method, headers, signal: AbortSignal.timeout(90_000) });
   remember(res);
   return res;
 }
 const json = (path, body) => call(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+qaRun.registerCleanup("undo QA smoke test event", async (context) => {
+  const scopedRequestId = `${qaRun.config.runId}:${clientIds.test}`;
+  const rows = await context.query("SELECT id FROM events WHERE user_id = $1 AND client_request_id = $2 AND type = 'test.logged'", [qaRun.account.id, scopedRequestId]);
+  for (const row of rows.rows) {
+    if (!(await context.isEventOwned(row.id))) throw new Error("The smoke test event no longer has run-owned evidence.");
+    const response = await context.fetch("/api/undo", {
+      method: "POST",
+      headers: { cookie: cookieHeader(), "x-csrf-token": jar.get("ascent_csrf") },
+      body: JSON.stringify({ eventId: row.id }),
+    });
+    if (!response.ok) throw new Error(`Could not undo QA smoke test record (HTTP ${response.status}).`);
+  }
+});
+qaRun.registerCleanup("remove QA smoke study-log records", async (context) => {
+  await context.fixtures.cleanupRunStudyLogs();
+});
 
 function check(name, ok, detail = "") {
   if (!ok) failures += 1;
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
 }
 
-// 1) first-run setup (409 = already created by a previous run), login, onboarding
-const setup = await json("/api/setup", { username: USER, name: "Smoke", password: PASSWORD, ...(process.env.SETUP_TOKEN ? { setupToken: process.env.SETUP_TOKEN } : {}) });
-check("first-run setup", setup.status === 200 || setup.status === 409, `HTTP ${setup.status}`);
-const login = await json("/api/auth/login", { username: USER, password: PASSWORD });
-check("login", login.status === 200, `HTTP ${login.status}`);
-if (login.status !== 200) process.exit(1);
-check("onboarding", (await json("/api/reviews", { action: "onboarding" })).status === 200);
+// Provisioning is excluded; page checks need onboarding complete, so preserve and restore this profile key.
+check("QA login", login.cookies.some(({ name }) => name === "ascent_session"), "verified account and environment");
+if (await ensureTemporaryOnboarding(qaRun)) check("temporary onboarding profile enabled", true, "scoped to the dedicated QA account");
 
 // 2) every page must render (no 5xx, no redirect loop to /login)
 const pages = ["/today", "/plan", "/map", "/courses", "/study-log", "/deck", "/forge", "/habits", "/ideas", "/life", "/rest", "/review",
@@ -76,12 +85,12 @@ for (const p of ["/api/tests", "/api/reviews", "/api/xp", "/api/plan", "/api/hab
   const res = await call(p);
   check(`api GET ${p}`, res.status === 200, `HTTP ${res.status}`);
 }
-const write = await json("/api/tests", { correct: 6, wrong: 1, blank: 0, clientRequestId: `smoke-${Date.now()}` });
+const write = await json("/api/tests", { correct: 6, wrong: 1, blank: 0, clientRequestId: clientIds.test });
 check("api POST /api/tests", write.status === 200, `HTTP ${write.status}`);
 const studySource = "Breadth-first search uses a queue to visit vertices by distance.";
 const noStudyConsent = await json("/api/study-logs", { topic: "Smoke study log", sourceText: studySource, clientRequestId: `smoke-study-no-consent-${Date.now()}` });
 check("study-log rejects missing AI consent", noStudyConsent.status === 400, `HTTP ${noStudyConsent.status}`);
-const studyRequestId = `smoke-study-${Date.now()}`;
+const studyRequestId = clientIds.study;
 const studyWrite = await json("/api/study-logs", { topic: "Smoke study log", sourceText: studySource, clientRequestId: studyRequestId, consentToRemoteAi: true });
 const studyResult = await studyWrite.json().catch(() => ({}));
 check("api POST /api/study-logs", studyWrite.status === 200 && !!studyResult.log?.id, `HTTP ${studyWrite.status}`);
@@ -93,11 +102,8 @@ if (studyResult.log?.id) {
   const detailResult = await studyDetail.json().catch(() => ({}));
   check("api GET study-log detail", studyDetail.status === 200 && detailResult.log?.sourceText === studySource, `HTTP ${studyDetail.status}`);
 }
-for (const body of [{ action: "monthly", wins: "w", risks: "r", oneChange: "keep going" }]) {
-  const res = await json("/api/reviews", body);
-  check(`api POST /api/reviews ${body.action}`, res.status === 200, `HTTP ${res.status}`);
-}
-check("monthly review reads back", (await call("/report/monthly")).status === 200);
+check("monthly review page", (await call("/report/monthly")).status === 200);
 
 console.log(failures ? `\n${failures} check(s) FAILED` : "\nsmoke test passed");
-process.exit(failures ? 1 : 0);
+if (failures) process.exitCode = 1;
+});

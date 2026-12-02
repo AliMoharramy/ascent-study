@@ -110,15 +110,15 @@
   animation: pop-in 0.28s cubic-bezier(0.2, 1.4, 0.4, 1) both;
 }
 
-/* Today V2: mobile reading order is the action sequence; desktop pairs the mission with its agenda. */
+/* Today V2: mobile puts the focus action first; desktop pairs the mission with its agenda. */
 .today-command-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
     "heading"
-    "overview"
     "mode"
     "focus"
+    "overview"
     "core"
     "actions"
     "agenda"
@@ -272,3 +272,4 @@
 .md th, .md td { @apply border border-line px-3 py-1.5 text-start align-top; }
 .md th { @apply bg-surface-2 font-extrabold; }
 .md hr { @apply my-6 border-line; }
+

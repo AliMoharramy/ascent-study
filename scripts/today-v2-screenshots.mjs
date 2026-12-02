@@ -1,18 +1,18 @@
 // Capture the Today command center in both themes at representative viewport widths.
-// Run against a local disposable app with a demo or QA account:
-//   node scripts/today-v2-screenshots.mjs --base http://localhost:3000 --out tests/visual/today-v2 --tag after
+// Requires the explicit QA isolation environment described in docs/qa-browser-isolation.md:
+//   node scripts/today-v2-screenshots.mjs --base http://127.0.0.1:<explicit-port> --out tests/visual/today-v2 --tag after
 import fs from "node:fs";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
-import { connectLocalAppDb, gameDayForAccount, localAccount, seedTodayVisualFixtures } from "./today-v2-test-fixtures.mjs";
+import { gameDayForAccount, seedTodayVisualFixtures } from "./today-v2-test-fixtures.mjs";
+import { ensureTemporaryOnboarding, parseQaArgs, withQaRun } from "./qa-isolation.mjs";
 
-const args = process.argv.slice(2);
-const flag = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
-const base = flag("--base", "http://localhost:3000").replace(/\/$/, "");
-const out = path.resolve(flag("--out", "tests/visual/today-v2"));
-const tag = flag("--tag", "after");
-const user = process.env.QA_USER ?? "demo";
-const password = process.env.QA_PASSWORD ?? "demo-password-123";
+const invocation = parseQaArgs();
+const options = invocation.values;
+await withQaRun({ env: invocation.env }, async (qaRun) => {
+const base = invocation.config.appBaseUrl;
+const out = path.resolve(options.out ?? "tests/visual/today-v2");
+const tag = options.tag ?? "after";
 const browserPath = process.env.CHROME_PATH ?? "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const themes = ["cream", "night"];
 const viewports = [
@@ -23,36 +23,30 @@ const viewports = [
   { width: 1280, height: 900 },
 ];
 
-const host = new URL(base).hostname;
-if (!(host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.endsWith(".localhost"))) {
-  throw new Error(`Refusing to change preferences on non-local host ${host}.`);
-}
-
-const login = await fetch(`${base}/api/auth/login`, {
-  method: "POST",
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify({ username: user, password }),
-});
-if (!login.ok) throw new Error(`Login failed (${login.status}); use a seeded local QA account.`);
-
-const pool = connectLocalAppDb();
-const account = await localAccount(pool, user);
-const fixtureCleanup = await seedTodayVisualFixtures(pool, account.id, gameDayForAccount(account));
-
-const cookies = login.headers.getSetCookie().map((cookie) => {
-  const [pair] = cookie.split(";");
-  const index = pair.indexOf("=");
-  return { name: pair.slice(0, index), value: pair.slice(index + 1), url: base };
-});
-const csrf = cookies.find((cookie) => cookie.name === "ascent_csrf")?.value ?? "";
+const pool = { query: (...args) => qaRun.query(...args), fixtures: qaRun.fixtures };
+const account = qaRun.account;
+await seedTodayVisualFixtures(pool, account.id, gameDayForAccount(account), { runId: qaRun.config.runId, registerCleanup: qaRun.registerCleanup });
+const login = await qaRun.login();
+await ensureTemporaryOnboarding(qaRun);
+const cookies = login.cookies;
+const csrf = login.csrf ?? "";
 const cookieHeader = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
-const currentPrefs = await fetch(`${base}/api/prefs`, { headers: { cookie: cookieHeader } });
-if (!currentPrefs.ok) throw new Error(`Could not read the original theme preference (${currentPrefs.status}).`);
+const currentPrefs = await qaRun.fetch("/api/prefs", { headers: { cookie: cookieHeader } });
+if (!currentPrefs.ok) throw new Error(`Could not read the original theme preference (HTTP ${currentPrefs.status}).`);
 const originalTheme = (await currentPrefs.json()).theme;
+qaRun.registerCleanup("restore QA screenshot theme", async (context) => {
+  const restored = await context.fetch("/api/prefs", {
+    method: "PATCH",
+    headers: { "content-type": "application/json", "x-csrf-token": csrf, cookie: cookieHeader },
+    body: JSON.stringify({ theme: originalTheme }),
+  });
+  if (!restored.ok) throw new Error(`Could not restore the original QA theme (HTTP ${restored.status}).`);
+});
 
 fs.mkdirSync(path.join(out, tag), { recursive: true });
 const browser = await puppeteer.launch({ executablePath: browserPath, headless: "new", args: ["--no-sandbox", "--force-device-scale-factor=1"] });
 const page = await browser.newPage();
+await qaRun.installBrowserGuard(page);
 await page.setCookie(...cookies);
 await page.evaluateOnNewDocument(() => {
   const style = document.createElement("style");
@@ -63,7 +57,7 @@ await page.evaluateOnNewDocument(() => {
 let failures = 0;
 try {
   for (const theme of themes) {
-    const preference = await fetch(`${base}/api/prefs`, {
+    const preference = await qaRun.fetch("/api/prefs", {
       method: "PATCH",
       headers: { "content-type": "application/json", "x-csrf-token": csrf, cookie: cookieHeader },
       body: JSON.stringify({ theme }),
@@ -95,14 +89,8 @@ try {
   }
 } finally {
   await browser.close();
-  const restored = await fetch(`${base}/api/prefs`, {
-    method: "PATCH",
-    headers: { "content-type": "application/json", "x-csrf-token": csrf, cookie: cookieHeader },
-    body: JSON.stringify({ theme: originalTheme }),
-  });
-  if (!restored.ok) failures += 1;
-  await fixtureCleanup();
-  await pool.end();
+  await qaRun.checkBrowserGuards();
 }
 
 if (failures) throw new Error(`${failures} screenshot check(s) failed (overflow or theme restoration).`);
+});
