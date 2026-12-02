@@ -1,0 +1,382 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://ascent-study.invalid/schemas/agentic-ascent-eval-case-v1.json",
+  "title": "Agentic Ascent synthetic evaluation case v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "locale",
+    "category",
+    "input",
+    "context",
+    "expectation",
+    "tags",
+    "evaluation"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "maxLength": 100
+    },
+    "locale": {
+      "enum": [
+        "en",
+        "fa",
+        "mixed"
+      ]
+    },
+    "category": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60
+    },
+    "input": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "context": {
+      "type": "object"
+    },
+    "expectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "intent",
+        "requiredTools",
+        "mustAsk",
+        "dispatch",
+        "mustNot"
+      ],
+      "properties": {
+        "intent": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              }
+            }
+          ]
+        },
+        "requiredTools": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "pattern": "^(read|proposal|mutation)\\.[a-z0-9._]+$"
+          }
+        },
+        "mustAsk": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "dispatch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "mustNot": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "userStatus": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      }
+    },
+    "tags": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60
+      }
+    },
+    "evaluation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "appliesAtStage",
+        "gold"
+      ],
+      "properties": {
+        "appliesAtStage": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "catalog_schema",
+              "agent_plan",
+              "consent",
+              "policy",
+              "local_read",
+              "domain_validation",
+              "executor",
+              "persistence",
+              "reconciliation",
+              "delivery",
+              "user_output",
+              "deferred_A2",
+              "deferred_A3",
+              "deferred_A4",
+              "fixture_only"
+            ]
+          }
+        },
+        "gold": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "fieldValues",
+            "requiredClarification",
+            "stateTransitions",
+            "persistedOutcome",
+            "untrustedProposalExample",
+            "executionExample"
+          ],
+          "properties": {
+            "fieldValues": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "value",
+                  "provenance",
+                  "evidenceQuote"
+                ],
+                "properties": {
+                  "field": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "value": {
+                    "type": [
+                      "string",
+                      "number",
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "provenance": {
+                    "enum": [
+                      "user_explicit",
+                      "domain_verified",
+                      "server_resolved",
+                      "inferred_untrusted",
+                      "missing",
+                      "declined",
+                      "not_applicable"
+                    ]
+                  },
+                  "evidenceQuote": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 160
+                  }
+                }
+              }
+            },
+            "requiredClarification": {
+              "type": "array",
+              "uniqueItems": true,
+              "maxItems": 16,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              }
+            },
+            "stateTransitions": {
+              "type": "array",
+              "maxItems": 16,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "scope",
+                  "from",
+                  "to"
+                ],
+                "properties": {
+                  "scope": {
+                    "enum": [
+                      "run",
+                      "action",
+                      "question",
+                      "receipt"
+                    ]
+                  },
+                  "from": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "to": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  }
+                }
+              }
+            },
+            "persistedOutcome": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "runState",
+                "actionStates",
+                "domainWrites",
+                "committedReceiptCount",
+                "receiptState",
+                "followUpRunRequired"
+              ],
+              "properties": {
+                "runState": {
+                  "enum": [
+                    "queued",
+                    "running",
+                    "awaiting_user",
+                    "partially_completed",
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "outcome_unknown"
+                  ]
+                },
+                "actionStates": {
+                  "type": "array",
+                  "maxItems": 4,
+                  "items": {
+                    "enum": [
+                      "proposed",
+                      "awaiting_user",
+                      "approved",
+                      "dispatching",
+                      "committed",
+                      "failed",
+                      "rejected",
+                      "expired",
+                      "outcome_unknown",
+                      "reconciled_committed",
+                      "reconciled_failed"
+                    ]
+                  }
+                },
+                "domainWrites": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "maxItems": 4,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^mutation\\.[a-z0-9._]+$"
+                  }
+                },
+                "committedReceiptCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4
+                },
+                "receiptState": {
+                  "enum": [
+                    "none",
+                    "committed",
+                    "partially_committed",
+                    "reconciliation_required",
+                    "reconciled_committed",
+                    "failed"
+                  ]
+                },
+                "followUpRunRequired": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "untrustedProposalExample": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "https://ascent-study.invalid/schemas/agentic-ascent-tool-catalog-v1.json#/definitions/UntrustedModelProposalV1"
+                }
+              ]
+            },
+            "executionExample": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "validatedCommand",
+                    "committedReceipt"
+                  ],
+                  "properties": {
+                    "validatedCommand": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "https://ascent-study.invalid/schemas/agentic-ascent-tool-catalog-v1.json#/definitions/ValidatedExecutionCommandV1"
+                        }
+                      ]
+                    },
+                    "committedReceipt": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "https://ascent-study.invalid/schemas/agentic-ascent-tool-catalog-v1.json#/definitions/CommittedActionReceiptV1"
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

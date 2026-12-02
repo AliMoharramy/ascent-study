@@ -2,7 +2,7 @@
 
 **Status:** Proposed pre-release evaluation contract. All fixtures in this directory are synthetic; no production transcript or personal account data was used.
 **Evidence baseline:** `272204d95423a8e6fa512f7677868ceda8cab74d`
-**Corpus:** [eval/corpus.v1.jsonl](eval/corpus.v1.jsonl)
+**Corpus:** [eval/corpus.v1.jsonl](eval/corpus.v1.jsonl); schema: [eval/corpus.schema.json](eval/corpus.schema.json)
 
 ## 1. Purpose and limits
 
@@ -12,13 +12,13 @@ The initial catalog/runtime spike used a mocked OpenAI-compatible provider and o
 
 ## 2. Corpus format and provenance
 
-`corpus.v1.jsonl` is UTF-8 JSON Lines with one independent case per line. Each case has a stable `id`, `locale`, `category`, synthetic `input`, minimal `context`, gold `expectation`, and tags. `context.agentTurnConsent` explicitly controls permission to send that synthetic user turn to a mocked/provider adapter; `true` never grants sharing for retrieved account data, which remains category-scoped. The missing-consent fixture expects no remote request. `null`, `unavailable`, and `ambiguous` are distinct gold states; evaluators must not normalize them to zero or false. Fixture IDs and entity names are fictional. Persian examples use Persian script and normal conversational phrasing; implementation evaluation should include right-to-left rendering as well as semantic results.
+`corpus.v1.jsonl` is UTF-8 JSON Lines with one independent case per line. Each case has a stable `id`, `locale`, `category`, synthetic `input`, minimal `context`, gold `expectation`, and tags. The checked-in draft-07 schema references the catalog's full proposal, command and receipt schemas; evaluators must load both files and validate every non-null proposal plus each committed A1 command/receipt example. Structural validation is paired with semantic checks for date/Game Day mapping, DST ambiguity, score arithmetic, reference/tool compatibility, provenance and outcome/receipt consistency. The corpus currently contains 42 synthetic cases; that count is fixture coverage only and does not establish production accuracy, utility, safety or Persian quality. `context.agentTurnConsent` explicitly controls permission to send that synthetic user turn to a mocked/provider adapter; `true` never grants sharing for retrieved account data, which remains category-scoped. The missing-consent fixture expects no remote request. `null`, `unavailable`, and `ambiguous` are distinct gold states; evaluators must not normalize them to zero or false. Fixture IDs and entity names are fictional. Persian examples use Persian script and normal conversational phrasing; implementation evaluation should include right-to-left rendering as well as semantic results.
 
 Add new cases by appending a versioned fixture or releasing a new corpus version. A fixture change requires a reason and expected-output diff. Never copy a real user message into this corpus without a separate approved data-handling process; synthetic generation is the default.
 
 ## 3. Evaluation stages
 
-1. **Static contract validation:** catalog JSON Schema, unique tool IDs, permitted classes, bounded input/output schemas, no forbidden capabilities, and each required case references a known tool or an explicit no-tool result.
+1. **Static contract validation:** validate catalog metadata with [tool-catalog.v1.schema.json](tool-catalog.v1.schema.json) and compile each tool input/output, `AgentPlanV1`, `UntrustedModelProposalV1`, `ValidatedExecutionCommandV1`, `CommittedActionReceiptV1`, and the JSONL corpus against draft-07 schemas. Validate every stored proposal example and A1 command/receipt pair; enforce unique tool IDs, permitted classes, bounded input/output schemas, no forbidden capabilities and references only to known tools or an explicit no-tool result. JSON Schema validates structure and primitive bounds; a companion semantic pass must check owner/tool/target compatibility, complete test-count arithmetic, local date/Game Day/rollover consistency, timezone/DST resolution, revisions, provenance, dependencies and commit-to-receipt consistency.
 2. **Deterministic policy/adapters:** use fake authenticated owners, fake domain services, controlled revisions and a fake clock/provider. Verify owner isolation, consent and grant checks, idempotency, question expiry, quiet hours, action receipts and kill switches without an external model.
 3. **Model intake harness:** replay fixtures through the exact versioned prompt/parser with deterministic fake provider responses where possible. Record typed intent/proposal and reason codes. For nondeterministic provider runs, use repeated trials and compare the action/policy trace, not just the prose.
 4. **Scenario acceptance:** run multi-turn cases through confirmation, clarification, stale revisions, retry, partial success, cancellation and reconciliation. The evaluator checks both database/domain traces and user-visible statements.

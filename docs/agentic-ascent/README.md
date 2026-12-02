@@ -16,11 +16,13 @@ These documents are source-level technical contracts, not feature code, producti
 | [05 — Current architecture inventory](05-current-architecture-inventory.md) | Source and schema evidence, reusable components, gaps and integration risks |
 | [ADR-A0.2-01 — Agent runtime](adr/ADR-A0.2-01-agent-runtime.md) | Runtime comparison and recommendation; synthetic mocked SDK spike evidence |
 | [Tool catalog v1](tool-catalog.v1.json) | Machine-readable typed reads, proposals and mutations with policy and execution contracts |
+| [Tool catalog schema](tool-catalog.v1.schema.json) | Validates catalog metadata; nested tool payload schemas compile from the catalog definitions |
 | [06 — Agent Harness contracts](06-agent-harness-contracts.md) | Orchestration, policy, approvals, state machines, execution and scheduling invariants |
 | [07 — Persistence and migrations](07-persistence-and-migrations.md) | Additive logical schemas, lifecycle, retention, transaction boundaries and migration order |
 | [08 — Permissions and privacy](08-permissions-and-privacy.md) | Autonomy, independent data-sharing consent, product behavior and privacy controls |
 | [09 — Evaluation](09-evaluation.md) | Synthetic bilingual corpus format, hard safety gates and utility methodology |
 | [Evaluation corpus v1](eval/corpus.v1.jsonl) | Versioned synthetic Persian/English fixtures and gold expectations |
+| [Evaluation corpus schema](eval/corpus.schema.json) | Strict draft-07 schema linked to catalog proposals, commands and receipts |
 | [10 — A1 boundaries and ratification](10-a1-boundaries-and-ratification.md) | A1 dependency plan and OD01–OD08 owner decision matrix/checklist |
 
 ## خلاصه مدیریتی

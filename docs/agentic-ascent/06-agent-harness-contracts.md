@@ -1,22 +1,22 @@
 # A0.2 — Agent Harness contracts
 
-**Status:** Proposed A1 implementation contract; owner ratification required for OD01–OD08. No runtime is enabled by this document.
+**Status:** R1-consistent proposed A1 contract; owner ratification remains required for OD01–OD08. No runtime is enabled by this document.
 **Evidence baseline:** `272204d95423a8e6fa512f7677868ceda8cab74d`
-**Related:** [runtime ADR](adr/ADR-A0.2-01-agent-runtime.md), [tool catalog v1](tool-catalog.v1.json), [persistence](07-persistence-and-migrations.md), [permissions and privacy](08-permissions-and-privacy.md).
+**Related:** [runtime ADR](adr/ADR-A0.2-01-agent-runtime.md), [tool catalog v1](tool-catalog.v1.json) and its [metadata schema](tool-catalog.v1.schema.json), [persistence](07-persistence-and-migrations.md), [permissions and privacy](08-permissions-and-privacy.md).
 
 ## 1. Harness boundary
 
 The Harness is a server-side coordinator around the existing domain. It owns conversation/run/action state, policy evaluation, provider calls, and durable receipts. It does not own study truth, rewards, course progress, scheduling rules, or arbitrary database access. Existing domain services and projections remain authoritative.
 
-The model may classify intent, extract typed fields, explain a result, and return a typed proposal. It cannot supply an owner ID, lower risk, invent a revision, claim that an operation succeeded, directly dispatch a domain mutation, or reach arbitrary network/SQL/shell capabilities. A server-owned execution gateway validates each proposed action against the catalog and current account state, then calls the narrow domain adapter.
+For each submitted user turn, the model may classify intent, extract typed fields, explain a result, and return one untrusted typed proposal. The model has no callable domain tools and does not direct a tool loop. It cannot supply an owner ID, lower risk, invent an authoritative revision or approval, claim that an operation succeeded, directly dispatch a domain mutation, or reach arbitrary network/SQL/shell capabilities. A server-owned execution gateway validates each proposal against the catalog and current account state, resolves local reads, then calls only the narrow domain adapter.
 
 | Component | Contract |
 |---|---|
 | Request/API adapter | Authenticate session and CSRF; derive `userId`; enforce existing mutation rate limits; accept a client request key; never accept owner identity from model arguments. |
-| Run coordinator | Create/reuse durable run by owner and client key; enforce run state machine, step/tool/time/token limits, cancellation and kill switch. |
-| Context builder | Load only bounded, owner-scoped facts; carry source IDs, observed time, revisions and provenance; check provider-sharing consent before every remote call. |
+| Run coordinator | Create/reuse a durable run by authenticated owner and client key; acquire the durable per-owner admission lease; enforce the single limit table in §6, cancellation and kill switches. |
+| Context builder | Resolve only bounded, owner-scoped facts; carry server-owned source refs, observed time, revisions and provenance; distinguish consent for the current user message from consent for each retrieved account-data category. |
 | Provider adapter | Reuse the current OpenAI-compatible transport/admission path where practical; timeout and bound output; no DB transaction or advisory lock across network I/O. |
-| Proposal parser | Parse one strict versioned JSON envelope; reject unknown fields, invalid enums, extra prose where a typed envelope is required, and unsafe or unresolved entities. |
+| Proposal parser | Parse one strict `UntrustedModelProposalV1` containing `AgentPlanV1`; reject unknown fields, invalid enums, unsupported action kinds, ungrounded values and unsafe or unresolved entities. |
 | Policy engine | Resolve static risk, data class, execution grant, user mode, quiet hours, action-specific limits and confirmation requirement. |
 | Tool registry | Expose only catalog entries enabled for the milestone; tool metadata and schemas are server-owned and versioned. |
 | Execution gateway | Re-read target and preconditions; bind approval, operation key and expected revision; call one domain adapter; persist receipt/reconciliation state. |
@@ -36,12 +36,12 @@ sequenceDiagram
   participant DB as PostgreSQL
   U->>API: Message + client request key
   API->>H: userId from verified session
-  H->>DB: Create or return durable run
+  H->>DB: Create/reuse run; acquire owner admission lease
   H->>P: Classify categories, mode, grant, limits
   P-->>H: Allowed context and provider-call decision
-  H->>DB: Read bounded owner-scoped snapshot; release transaction
-  H->>M: Typed context only, if independent data-sharing grant allows
-  M-->>H: Typed answer/proposal; never mutation authority
+  H->>M: One typed planning request, only if current-turn and category consent allow
+  M-->>H: Untrusted AgentPlanV1; never mutation authority
+  H->>DB: Resolve up to eight bounded local read descriptors; release transaction
   H->>P: Validate risk, grant, approval and target freshness
   alt needs confirmation or clarification
     H->>DB: Persist pending action/question and expiry
@@ -57,30 +57,36 @@ sequenceDiagram
   end
 ```
 
+A read descriptor is a local server resolution, not a provider request or model-directed tool call. The single planning response may name bounded read descriptors and up to four action proposals. The application resolves those descriptors after the planning response, validates the completed action facts, and then applies policy. If required information is missing, it persists a focused clarification; the user's answer starts a new interactive run with fresh consent, authorization, budget and limit checks. It is not a continuation request hidden inside the prior run.
+
 If the process crashes after a domain commit but before the Harness receipt, retry/reconciliation must look up the same immutable operation key. It must not issue a second logical action with a fresh key. If the domain cannot prove whether an operation committed, mark it `outcome_unknown`, stop automatic retries, and present a truthful recovery path.
 
 ## 3. Run and action state machines
 
 Run states:
 
-`queued → running → awaiting_user | completed | failed | cancelled | outcome_unknown`
+`queued → running → awaiting_user | partially_completed | completed | failed | cancelled | outcome_unknown`
 
-- `awaiting_user` may resume only from an authenticated user answer/confirmation that references the still-live question/action and its version.
-- Terminal states are immutable except an audited reconciliation transition from `outcome_unknown` to `completed` or `failed` after authoritative domain lookup.
-- Provider timeout, refusal, malformed output, tool limit, budget exhaustion and cancellation are explicit outcomes. None means success.
+- `awaiting_user` is parked and releases the active-run lease. A linked answer or confirmation is a new run referencing the live question/action and version; it rechecks consent and policy.
+- `partially_completed` records a mixed set of committed and failed/rejected/cancelled child actions after no child remains pending. Earlier committed children are never replayed.
+- Terminal states are immutable except an audited reconciliation transition from `outcome_unknown` to `completed`, `partially_completed` or `failed` after authoritative domain lookup.
+- Provider timeout, refusal, malformed output, read/action limit, budget exhaustion and cancellation are explicit outcomes. None means success.
 - A repeated `(user_id, client_request_id)` returns the original run/result. Same key with a different normalized request hash is a conflict.
+- At most one run per owner may hold an unexpired processing lease (`queued` or `running`); action dispatch occurs while its run remains `running`. A parked `awaiting_user` run is not an active processor; another turn may only supersede it by explicitly expiring/cancelling its open question/action or link to it as the clarification child.
 
 Action states:
 
-`proposed → awaiting_confirmation → approved → executing → succeeded | failed | outcome_unknown`
+`proposed → awaiting_user | approved | rejected | expired`; `awaiting_user → approved | rejected | expired`; `approved → dispatching → committed | failed | outcome_unknown`; `outcome_unknown → reconciled_committed | reconciled_failed`
 
-Actions that policy allows under an active grant may move `proposed → approved` through a server-recorded policy decision; the model cannot approve itself. A rejected/expired/revoked action is terminal and cannot later execute. Approval is bound to the exact canonical action hash, owner, target IDs, expected revisions, amount/field set, risk, data categories and expiry. Any change creates a new proposal and requires a new decision.
+An action needing a clarification or exact confirmation moves to `awaiting_user`; an action allowed under an active grant may move from `proposed` to `approved` through a server-recorded policy decision. Only the server can advance either path. `committed` requires a domain transaction/event result; an uncertain dispatch can move only through reconciliation using the original operation key. A rejected, expired, failed or revoked action cannot later execute. Approval binds the exact canonical action hash, owner, target IDs, server-read revisions, field set, risk, data categories and expiry. Any change creates a new proposal and decision. Terminal `outcome_unknown` is reconciled with the original operation key to either a proven committed or failed result; it never returns to `approved` for a new dispatch. `reconciled_committed` and `reconciled_failed` are the terminal action states after reconciliation. A rejected or expired action also cannot transition directly to dispatching.
 
 Question states:
 
-`open → answered | snoozed | expired | cancelled`
+`open → answered | expired | cancelled`; `snoozed` is reserved for the later A3 proactive-question contract and is unavailable in A1.
 
-A question answer is an explicit user fact, not an execution grant. Snoozing or silence never supplies a value, means zero, or approves an action. A changed target or stale revision after answer returns the flow to clarification/confirmation.
+A question answer is an explicit user fact and a new user turn, not an execution grant. Silence never supplies a value, means zero, or approves an action. A changed target or stale revision after answer returns the action to clarification/confirmation in the new run.
+
+Receipt outcomes are `committed`, `failed`, `rejected`, `outcome_unknown`, `reconciled_committed`, or `reconciled_failed`. A `CommittedActionReceiptV1` is emitted only for `committed` or `reconciled_committed` and is built from the authoritative domain record/event. Failures and unknown outcomes carry no success receipt; the model cannot create or edit any receipt.
 
 ## 4. Policy, permissions and approvals
 
@@ -88,47 +94,48 @@ The policy engine evaluates in this order: authenticated owner → feature/kill-
 
 - Static catalog risk is not model-adjustable. Model confidence and natural-language assurances never lower risk.
 - Advisor-only is the default until the user separately enables a managed-autonomy execution grant. RFC approval, app sign-in, data-sharing consent and confirmation of one action are not substitutes for that grant.
-- Independent data-sharing consent is category-scoped, purpose-scoped, provider-scoped where feasible, versioned and revocable. Consent is checked again for each provider request. See [08](08-permissions-and-privacy.md).
+- The current user-authored message requires its own `agent_conversation` consent. Any retrieved or appended account data separately requires its matching category, purpose and provider-sharing consent. The former does not authorize even local retrieval for provider context, and neither grants execution permission. Recheck all applicable grants immediately before the single provider request. See [08](08-permissions-and-privacy.md).
 - Destructive operations, XP/score overrides, arbitrary deletion, auth/credential operations, arbitrary network access and generic record updates are not in the catalog.
 - Sensitive or ambiguous data, unverified entity selection, stale expected revision, missing required fact, or any mismatch between approved hash and dispatch payload blocks execution.
 - Policy changes, user mode changes and grant revocation are audited. Revocation prevents new dispatches and cancels pending actions; an already committed domain operation is not silently rolled back.
 
 ## 5. Idempotency, concurrency and domain transaction boundary
 
-Every client turn, tool request, action and domain operation has a distinct durable ID. The server derives operation keys from a random persisted key or a deterministic namespace tied to the immutable action ID; never derive them from model-selected text alone. Persist the key before dispatch and enforce a unique `(user_id, operation_key)` constraint. Domain adapters pass the same key into the existing event/idempotency mechanism where available.
+Every client turn, local read resolution, action and domain operation has a distinct durable ID. The server derives operation keys from a random persisted key or a deterministic namespace tied to the immutable action ID; never derive them from model-selected text alone. Persist the key before dispatch and enforce a unique `(user_id, operation_key)` constraint. Domain adapters pass the same key into the existing event/idempotency mechanism where available.
 
 - A retry with the same key and same canonical payload returns the original receipt.
 - A retry with the same key but a different payload is rejected as a conflict.
 - A different key with a semantically duplicate action is detected where the domain has a natural uniqueness boundary; otherwise it is surfaced as a duplicate candidate for confirmation and is not silently merged.
 - Recheck mutable target ownership and revision immediately before dispatch. Per-user advisory locks are held only inside the local domain transaction; never across provider calls, questions or notification delivery.
 - Domain record and domain event must remain atomic under the current `withUserTransaction`/event-store conventions. Harness receipts are inserted in the same transaction only where they share the connection and transaction boundary; otherwise reconciliation by operation key is required.
-- Multi-action plans are not one implicit transaction. Persist and execute each action independently in a deterministic order, with dependency links and truthful partial completion. Do not retry successful children when resuming the parent.
+- Multi-action plans are not one implicit transaction. Persist each dependency edge, execute each eligible action independently in a deterministic topological order, and report truthful partial completion. A1.3's three domain writes are independent; dependent plans remain deferred. Do not retry committed children when a later user turn resumes the parent.
 - Corrections use an explicit inverse/compensation operation if the domain supports one, or a new user-approved correction. Never delete or rewrite history to simulate rollback.
 
-## 6. Limits, cancellation and provider budgets
+## 6. Authoritative initial limits, cancellation and provider budgets
 
-The following are proposed initial ceilings for A1; ratify values in OD07 before implementation. These are engineering guardrails, not measured SLOs:
+This is the single source of proposed A1 limits. OD05 remains pending owner ratification; these are guardrails, not measured SLOs or active runtime settings.
 
 | Limit | A1 proposal | Behavior when reached |
 |---|---:|---|
-| Model steps per run | 2 | Stop, persist `step_limit`, return partial work without claiming completion |
-| Tool calls per run | 4 total; at most 2 remote/provider round trips | Stop and ask the user to narrow or continue in a new run |
-| Read output | 20 records and 8 KB serialized per call | Truncate with explicit `truncated=true`, never silently omit required facts |
-| Provider output | 700 tokens per request initially, aligned to current adapter cap | Parse failure or bounded answer; never retry unbounded |
-| Wall time | 20 seconds foreground; scheduled work has separate short lease | Cancel provider request; persist timeout/unknown if dispatch outcome is uncertain |
-| Concurrent active runs | 1 interactive run per owner; later messages queue/reuse deterministically | No competing mutations for one account |
-| Per-action retries | 1 automatic retry only when idempotency outcome is provably safe | Otherwise set `outcome_unknown` and reconcile |
+| Provider planning requests | 1 per submitted interactive run | Stop on timeout/refusal/malformed output; no implicit retry or provider tool loop |
+| Local read resolutions | Up to 8 per run; each output ≤20 records and ≤8 KiB serialized | Stop and ask the user to narrow the request; do not omit a required fact silently |
+| Independent write actions | Up to 4 per run | Keep unexecuted proposals pending and report exactly which child actions committed |
+| Active interactive processing | 1 leased run per owner | Reject or queue a competing turn; never run two dispatchers concurrently for one owner |
+| Foreground deadline | 30 seconds hard limit for the complete run | Cancel work not yet dispatched; any uncertain dispatch enters reconciliation, not a fresh write |
+| Provider output | Initially 700 tokens per request; configurable and evaluated | Reject oversized/malformed output; never retry with an unbounded response |
+| Clarification answer | A subsequent run with the same per-run limits and fresh checks | Link to the open question/action; it is not counted as another planner request in the prior run |
+| Write retry | No blind retry; reconcile by the original action and operation key | Retry only after authoritative proof that no commit occurred and policy still permits it |
 
-Limits must be config-backed, visible in telemetry without prompt/content logging, and independently capped by provider/account budget admission. Each provider round trip requires a budget reservation before network I/O, then settlement from reported usage; unreported/ambiguous usage remains reserved/unknown per current AI budget behavior. A run-level maximum does not replace per-request admission.
+Limits must be config-backed and visible in content-free telemetry. Reserve budget before the one provider request, then settle from reported usage; unreported/ambiguous usage remains uncertain under existing AI budget behavior. A run-level maximum does not replace per-request admission.
 
 Cancellation is cooperative before dispatch. After a domain transaction commits, cancellation changes delivery/reporting state but does not imply the mutation was undone. A global kill switch disables new provider calls and new action dispatches; a mutation-only switch leaves local reads and existing manual app flows available. User revocation applies to that user's pending work immediately.
 
 ## 7. Observability and audit
 
-Record minimal structured metadata: run/action IDs, owner-scoped identifiers (not email), catalog and prompt version, provider/model, start/end timestamps, step and tool IDs, static risk, decision reason code, grant/consent version IDs, input/output token counts when returned, reservation status, idempotency key hash, domain receipt reference, state transition and error class. Do not store raw provider prompts, full model completions, source text, private titles or inferred health/sleep details in general logs.
+Record minimal structured metadata: run/action IDs, owner-scoped identifiers (not email), catalog and prompt version, provider/model, start/end timestamps, local resolution count, tool IDs, static risk, decision reason code, grant/consent version IDs, input/output token counts when returned, reservation status, idempotency key hash, domain receipt reference, state transition and error class. Agent calls must use a fixed low-cardinality purpose and a redacted AI telemetry path: `ai_calls.request_summary` and `response_json` contain only a fixed redaction marker, status and allowlisted error code. Do not pass raw Agent text, prompts, completions, tool outputs, source text, private titles or inferred health/sleep details to generic telemetry; current `remoteCall` logging is not content-safe by default for arbitrary Agent payloads.
 
 Audit records are access-controlled, append-only by application convention, and support account export/deletion policy. Do not label an operation successful based on model text or HTTP status alone; success requires the authoritative domain result/receipt. Metrics should cover run outcome, clarification rate, stale revision, duplicate suppression, consent denial, provider timeout, unknown outcome, quota and action reconciliation. Avoid user-content labels and small cohorts that reveal behavior.
 
 ## 8. Required A1 conformance checks
 
-Before enabling any A1 execution path, demonstrate with synthetic fixtures and isolated test data that: an unauthenticated request cannot select an owner; every tool is catalog-registered; a denied consent/grant blocks the provider/dispatch path; model-supplied risk/revision/owner fields are ignored or rejected; duplicate requests produce one logical mutation; stale revisions require a new confirmation; provider calls happen outside DB transactions; partial success is reported accurately; and the kill switch stops dispatch. These are acceptance criteria for future implementation, not evidence that the feature exists today.
+Before enabling any A1 execution path, validate catalog shape and compile every tool input/output plus `AgentPlanV1`, `UntrustedModelProposalV1`, `ValidatedExecutionCommandV1`, `CommittedActionReceiptV1`, and the JSONL corpus against draft-07 schemas. Validate every stored proposal example and A1 command/receipt pair; enforce unique tool IDs, permitted classes, bounded input/output schemas, no forbidden capabilities and references only to known tools or an explicit no-tool result. JSON Schema validates structure and primitive bounds; a companion semantic pass must check owner/tool/target compatibility, complete test-count arithmetic, local date/Game Day/rollover consistency, timezone/DST resolution, revisions, provenance, dependencies and commit-to-receipt consistency. Demonstrate with synthetic fixtures and isolated test data that an unauthenticated request cannot select an owner; a denied consent/grant blocks the provider/dispatch path; model-supplied risk/revision/owner/approval/receipt fields are rejected; duplicate requests produce one logical mutation; stale revisions require a new decision; provider calls happen outside DB transactions; partial success is reported accurately; and the kill switch stops dispatch. These are future acceptance criteria, not evidence that the feature exists today.

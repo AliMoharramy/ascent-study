@@ -1,89 +1,43 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$schema": "http://json-schema.org/draft-07/schema#",
   "catalogVersion": "1.0.0",
   "status": "proposed_contract_not_runtime_enabled",
   "baseline": "272204d95423a8e6fa512f7677868ceda8cab74d",
   "executionRules": {
     "owner": "Derived only from authenticated session or a server-verified scheduled job; never from model/client input.",
-    "modelMayCall": "No domain mutation tool. The A1 model returns a typed proposal; the server context engine performs bounded reads and the execution engine alone may dispatch a mutation.",
-    "mutationReceipt": "A mutation is successful only when its domain record/event and agent receipt commit or are reconciled by the immutable operation key.",
-    "remoteData": "Local reads do not imply permission to send their results to a provider. Check data-category consent before context construction and again before every provider request.",
+    "modelMayCall": "No model-callable tools. For each interactive run the model returns one UntrustedModelProposalV1 containing an AgentPlanV1 with up to eight local read descriptors and up to four typed A1.3 action proposals. The server resolves reads and alone validates and dispatches.",
+    "mutationReceipt": "Only the server may create a committed action receipt, from an authoritative domain record/event or positive reconciliation under the original operation key. Model output cannot contain receipt, owner, approval, operation key, or authoritative revision fields.",
+    "remoteData": "Consent to send the current user-authored message is independent from permission to retrieve or send each account-data category. Check both at their respective boundaries and recheck before the one planner request.",
     "risk": "Risk is static server metadata. Model confidence, wording, or tool arguments cannot lower it.",
-    "revision": "Expected revisions are captured by the server from the target record/KV version, not chosen by the model.",
-    "forbidden": ["direct SQL", "arbitrary URLs/network", "shell or infrastructure operations", "credential/auth access", "generic table update", "XP/score override", "arbitrary deletion"]
-  },
-  "$defs": {
-    "GameDay": { "type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
-    "EntityRef": {
-      "type": "object", "additionalProperties": false,
-      "properties": { "entityType": { "enum": ["subject", "chapter", "course", "lesson", "test_source", "personal_task", "focus_session", "study_log", "study_review", "forge_card", "habit"] }, "id": { "type": "string", "minLength": 1, "maxLength": 80 }, "revision": { "type": ["string", "null"], "maxLength": 100 } },
-      "required": ["entityType", "id"]
-    },
-    "Fact": {
-      "type": "object", "additionalProperties": false,
-      "properties": { "field": { "type": "string", "maxLength": 80 }, "value": {}, "origin": { "enum": ["user_explicit", "domain_verified", "inferred", "missing", "declined", "not_applicable"] }, "messageRef": { "type": ["string", "null"], "maxLength": 80 }, "evidenceStart": { "type": ["integer", "null"], "minimum": 0 }, "evidenceEnd": { "type": ["integer", "null"], "minimum": 0 }, "recordRef": { "$ref": "#/$defs/EntityRef" } },
-      "required": ["field", "value", "origin"]
-    },
-    "Candidate": {
-      "type": "object", "additionalProperties": false,
-      "properties": { "entity": { "$ref": "#/$defs/EntityRef" }, "displayName": { "type": "string", "maxLength": 180 }, "context": { "type": "string", "maxLength": 180 }, "matchBasis": { "enum": ["exact_id", "exact_name", "alias", "normalized_name", "recent_context"] } },
-      "required": ["entity", "displayName", "matchBasis"]
-    },
-    "ActionReceipt": {
-      "type": "object", "additionalProperties": false,
-      "properties": { "actionId": { "type": "string", "minLength": 1, "maxLength": 80 }, "status": { "enum": ["succeeded", "failed", "uncertain", "rejected", "reconciled"] }, "recordRefs": { "type": "array", "items": { "$ref": "#/$defs/EntityRef" }, "maxItems": 20 }, "eventRefs": { "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 20 }, "safeSummary": { "type": "string", "maxLength": 240 }, "errorCode": { "type": ["string", "null"], "maxLength": 60 }, "committedAt": { "type": ["string", "null"], "format": "date-time" } },
-      "required": ["actionId", "status", "recordRefs", "eventRefs", "safeSummary", "errorCode", "committedAt"]
-    },
-    "ActionProposal": {
-      "type": "object", "additionalProperties": false,
-      "properties": { "proposalId": { "type": "string", "maxLength": 80 }, "toolId": { "type": "string", "maxLength": 100 }, "schemaVersion": { "type": "integer", "minimum": 1 }, "facts": { "type": "array", "items": { "$ref": "#/$defs/Fact" }, "maxItems": 32 }, "entities": { "type": "array", "items": { "$ref": "#/$defs/Candidate" }, "maxItems": 8 }, "missingFields": { "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 16 }, "uncertainties": { "type": "array", "items": { "type": "string", "maxLength": 240 }, "maxItems": 8 } },
-      "required": ["toolId", "schemaVersion", "facts", "entities", "missingFields", "uncertainties"]
-    },
-    "ReadSnapshot": {
-      "type": "object", "additionalProperties": false,
-      "properties": { "observedAt": { "type": "string", "format": "date-time" }, "gameDay": { "$ref": "#/$defs/GameDay" }, "data": { "type": "object" }, "sourceRefs": { "type": "array", "items": { "$ref": "#/$defs/EntityRef" }, "maxItems": 100 } },
-      "required": ["observedAt", "gameDay", "data", "sourceRefs"]
-    },
-    "EmptyInput": { "type": "object", "additionalProperties": false, "properties": {} },
-    "TodayContextInput": { "type": "object", "additionalProperties": false, "properties": { "include": { "type": "array", "items": { "enum": ["recommendation", "focus_state", "due_reviews", "core_progress", "reflection_status", "open_task_counts"] }, "maxItems": 6 } } },
-    "CatalogSearchInput": { "type": "object", "additionalProperties": false, "properties": { "entityType": { "enum": ["subject", "chapter", "course", "lesson", "test_source"] }, "query": { "type": "string", "minLength": 1, "maxLength": 120 }, "subjectRef": { "$ref": "#/$defs/EntityRef" }, "limit": { "type": "integer", "minimum": 1, "maximum": 10 } }, "required": ["entityType", "query"] },
-    "GameDayReadInput": { "type": "object", "additionalProperties": false, "properties": { "gameDay": { "$ref": "#/$defs/GameDay" } }, "required": ["gameDay"] },
-    "FocusReadInput": { "type": "object", "additionalProperties": false, "properties": { "fromDay": { "$ref": "#/$defs/GameDay" }, "toDay": { "$ref": "#/$defs/GameDay" }, "includeActive": { "type": "boolean" } }, "required": ["fromDay", "toDay"] },
-    "TaskReadInput": { "type": "object", "additionalProperties": false, "properties": { "status": { "enum": ["open", "done", "all"] }, "limit": { "type": "integer", "minimum": 1, "maximum": 50 } } },
-    "StudyLogReadInput": { "type": "object", "additionalProperties": false, "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 50 }, "cursor": { "type": ["string", "null"], "maxLength": 120 }, "dueOn": { "$ref": "#/$defs/GameDay" } } },
-    "ForgeReadInput": { "type": "object", "additionalProperties": false, "properties": { "dueOn": { "$ref": "#/$defs/GameDay" }, "limit": { "type": "integer", "minimum": 1, "maximum": 20 } }, "required": ["dueOn"] },
-    "ReflectionReadInput": { "type": "object", "additionalProperties": false, "properties": { "gameDay": { "$ref": "#/$defs/GameDay" }, "fields": { "type": "array", "items": { "enum": ["energyMorning", "energyNoon", "energyNight", "classAttended", "blocker", "escapeMinutes", "spark", "envDone"] }, "maxItems": 8 } }, "required": ["gameDay"] },
-    "SleepHabitReadInput": { "type": "object", "additionalProperties": false, "properties": { "fromDay": { "$ref": "#/$defs/GameDay" }, "toDay": { "$ref": "#/$defs/GameDay" }, "habitRef": { "$ref": "#/$defs/EntityRef" } }, "required": ["fromDay", "toDay"] },
-    "CapacityReadInput": { "type": "object", "additionalProperties": false, "properties": { "fromDay": { "$ref": "#/$defs/GameDay" }, "toDay": { "$ref": "#/$defs/GameDay" }, "includePlan": { "type": "boolean" } }, "required": ["fromDay", "toDay"] },
-    "FocusLogInput": { "type": "object", "additionalProperties": false, "properties": { "gameDay": { "$ref": "#/$defs/GameDay" }, "localStart": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" }, "minutes": { "type": "integer", "minimum": 1, "maximum": 600 }, "kind": { "enum": ["video", "tests", "review", "analysis", "forge", "other"] }, "subjectRef": { "$ref": "#/$defs/EntityRef" }, "chapterRef": { "$ref": "#/$defs/EntityRef" }, "note": { "type": "string", "maxLength": 500 } }, "required": ["gameDay", "minutes", "kind"] },
-    "TestLogInput": { "type": "object", "additionalProperties": false, "properties": { "gameDay": { "$ref": "#/$defs/GameDay" }, "subjectRef": { "$ref": "#/$defs/EntityRef" }, "chapterRef": { "$ref": "#/$defs/EntityRef" }, "sourceRef": { "$ref": "#/$defs/EntityRef" }, "correct": { "type": "integer", "minimum": 0 }, "wrong": { "type": "integer", "minimum": 0 }, "blank": { "type": "integer", "minimum": 0 }, "choices": { "type": "integer", "minimum": 2, "maximum": 10 }, "seconds": { "type": "integer", "minimum": 0, "maximum": 86400 }, "interleaved": { "type": "boolean" }, "note": { "type": "string", "maxLength": 500 } }, "required": ["gameDay", "correct", "wrong", "blank"] },
-    "TaskCreateInput": { "type": "object", "additionalProperties": false, "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 200 } }, "required": ["title"] },
-    "TaskUpdateInput": { "type": "object", "additionalProperties": false, "properties": { "taskRef": { "$ref": "#/$defs/EntityRef" }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "status": { "enum": ["open", "done"] } }, "required": ["taskRef"] },
-    "StudyLogDraftInput": { "type": "object", "additionalProperties": false, "properties": { "topic": { "type": "string", "minLength": 2, "maxLength": 160 }, "sourceText": { "type": "string", "minLength": 1, "maxLength": 20000 }, "studiedOn": { "$ref": "#/$defs/GameDay" }, "courseRef": { "$ref": "#/$defs/EntityRef" }, "lessonRef": { "$ref": "#/$defs/EntityRef" }, "chapterRef": { "$ref": "#/$defs/EntityRef" } }, "required": ["topic", "sourceText"] },
-    "StudyLogSubmitInput": { "type": "object", "additionalProperties": false, "properties": { "draftRef": { "$ref": "#/$defs/EntityRef" }, "confirmRemoteAnalysis": { "const": true } }, "required": ["draftRef", "confirmRemoteAnalysis"] },
-    "StudyLogRetryInput": { "type": "object", "additionalProperties": false, "properties": { "logRef": { "$ref": "#/$defs/EntityRef" }, "confirmRemoteAnalysisAgain": { "const": true } }, "required": ["logRef", "confirmRemoteAnalysisAgain"] },
-    "StudyReviewActionInput": { "type": "object", "additionalProperties": false, "properties": { "reviewRef": { "$ref": "#/$defs/EntityRef" }, "action": { "enum": ["complete", "snooze", "skip", "cancel"] }, "dueOn": { "$ref": "#/$defs/GameDay" } }, "required": ["reviewRef", "action"] },
-    "ErrorRecordInput": { "type": "object", "additionalProperties": false, "properties": { "subjectRef": { "$ref": "#/$defs/EntityRef" }, "chapterRef": { "$ref": "#/$defs/EntityRef" }, "testRef": { "$ref": "#/$defs/EntityRef" }, "cause": { "enum": ["concept", "calc", "time", "unread", "forgot", "careless"] }, "takeaway": { "type": "string", "minLength": 3, "maxLength": 500 }, "sourceRefText": { "type": "string", "maxLength": 120 }, "gameDay": { "$ref": "#/$defs/GameDay" } }, "required": ["cause", "takeaway", "gameDay"] },
-    "LessonStatusInput": { "type": "object", "additionalProperties": false, "properties": { "lessonRef": { "$ref": "#/$defs/EntityRef" }, "status": { "enum": ["todo", "watching", "done"] } }, "required": ["lessonRef", "status"] },
-    "CheckinPatchInput": { "type": "object", "additionalProperties": false, "properties": { "gameDay": { "$ref": "#/$defs/GameDay" }, "energyMorning": { "type": ["integer", "null"], "minimum": 1, "maximum": 5 }, "energyNoon": { "type": ["integer", "null"], "minimum": 1, "maximum": 5 }, "energyNight": { "type": ["integer", "null"], "minimum": 1, "maximum": 5 }, "blocker": { "type": ["string", "null"], "maxLength": 300 }, "escapeMinutes": { "type": ["integer", "null"], "minimum": 0, "maximum": 1440 }, "escapeKind": { "type": ["string", "null"], "maxLength": 80 }, "classAttended": { "type": ["boolean", "null"] }, "wakeAt": { "type": ["string", "null"], "pattern": "^[0-2][0-9]:[0-5][0-9]$" }, "bedAt": { "type": ["string", "null"], "pattern": "^[0-2][0-9]:[0-5][0-9]$" }, "note": { "type": ["string", "null"], "maxLength": 1000 } }, "required": ["gameDay"] },
-    "NightlyPatchInput": { "type": "object", "additionalProperties": false, "properties": { "gameDay": { "$ref": "#/$defs/GameDay" }, "spark": { "type": "string", "maxLength": 300 }, "envDone": { "type": "array", "items": { "type": "string", "maxLength": 160 }, "maxItems": 30 }, "checklist": { "type": "array", "items": { "type": "string", "maxLength": 160 }, "maxItems": 30 }, "seconds": { "type": "integer", "minimum": 0, "maximum": 3600 } }, "required": ["gameDay"] },
-    "SleepLogInput": { "type": "object", "additionalProperties": false, "properties": { "date": { "$ref": "#/$defs/GameDay" }, "bed": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" }, "wake": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" } }, "required": ["date", "bed", "wake"] },
-    "HabitLogInput": { "type": "object", "additionalProperties": false, "properties": { "habitRef": { "$ref": "#/$defs/EntityRef" }, "date": { "$ref": "#/$defs/GameDay" }, "tier": { "enum": ["seed", "standard", "stretch"] }, "value": { "type": "number", "minimum": 0 }, "note": { "type": "string", "maxLength": 500 } }, "required": ["habitRef", "date", "tier"] },
-    "CapacityExceptionInput": { "type": "object", "additionalProperties": false, "properties": { "date": { "$ref": "#/$defs/GameDay" }, "minutes": { "type": "integer", "minimum": 0, "maximum": 1440 }, "reason": { "type": "string", "maxLength": 120 } }, "required": ["date", "minutes"] },
-    "PlanDiffInput": { "type": "object", "additionalProperties": false, "properties": { "fromPlanRevision": { "type": "string", "maxLength": 100 }, "moves": { "type": "array", "items": { "type": "object", "additionalProperties": false, "properties": { "itemRef": { "$ref": "#/$defs/EntityRef" }, "toWeek": { "type": "integer", "minimum": 1, "maximum": 52 } }, "required": ["itemRef", "toWeek"] }, "maxItems": 20 }, "reason": { "type": "string", "maxLength": 300 } }, "required": ["fromPlanRevision", "moves", "reason"] },
-    "FocusTransitionInput": { "type": "object", "additionalProperties": false, "properties": { "sessionRef": { "$ref": "#/$defs/EntityRef" }, "transition": { "enum": ["pause", "resume", "stop", "discard"] }, "expectedStatus": { "enum": ["running", "paused"] } }, "required": ["sessionRef", "transition", "expectedStatus"] },
-    "QuestionAnswerInput": { "type": "object", "additionalProperties": false, "properties": { "questionRef": { "$ref": "#/$defs/EntityRef" }, "answer": { "type": "string", "minLength": 1, "maxLength": 2000 }, "targetField": { "type": "string", "maxLength": 80 } }, "required": ["questionRef", "answer", "targetField"] },
-    "QuestionSnoozeInput": { "type": "object", "additionalProperties": false, "properties": { "questionRef": { "$ref": "#/$defs/EntityRef" }, "until": { "type": "string", "format": "date-time" } }, "required": ["questionRef", "until"] },
-    "SnapshotReceipt": { "type": "object", "additionalProperties": false, "properties": { "observedAt": { "type": "string", "format": "date-time" }, "gameDay": { "$ref": "#/$defs/GameDay" }, "sourceRefs": { "type": "array", "items": { "$ref": "#/$defs/EntityRef" }, "maxItems": 100 }, "data": { "type": "object" } }, "required": ["observedAt", "gameDay", "sourceRefs", "data"] },
-    "ProposalReceipt": { "type": "object", "additionalProperties": false, "properties": { "actionId": { "type": "string", "maxLength": 80 }, "status": { "const": "proposed" }, "missingFields": { "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 16 }, "uncertainties": { "type": "array", "items": { "type": "string", "maxLength": 240 }, "maxItems": 8 } }, "required": ["actionId", "status", "missingFields", "uncertainties"] }
+    "revision": "The model may propose candidate IDs only. The server resolves owner-scoped targets and captures authoritative revisions immediately before dispatch.",
+    "forbidden": [
+      "direct SQL",
+      "arbitrary URLs/network",
+      "shell or infrastructure operations",
+      "credential/auth access",
+      "generic table update",
+      "XP/score override",
+      "arbitrary deletion"
+    ]
   },
   "tools": [
     {
-      "id": "read.today_context", "schemaVersion": 1, "class": "read", "availability": "A1",
+      "id": "read.today_context",
+      "schemaVersion": 1,
+      "class": "read",
+      "availability": "A1",
       "existingService": "src/domain/nextBestAction.ts#resolveTodayRecommendation; server Today composition",
       "requiredAdaptation": "Build a side-effect-free owner-scoped snapshot; do not call planView because it can ensure/generate a plan.",
-      "inputSchema": { "$ref": "#/$defs/TodayContextInput" }, "outputSchema": { "$ref": "#/$defs/SnapshotReceipt" },
-      "requiredFields": [], "optionalFields": ["include"],
+      "inputSchema": {
+        "$ref": "#/definitions/TodayContextInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/TodayContextOutputV1"
+      },
+      "requiredFields": [],
+      "optionalFields": [
+        "include"
+      ],
       "entityResolution": "IDs and dates come from server projections; the deterministic resolver is authoritative.",
       "factProvenance": "Observed projection fields are domain_verified; unavailable stays unavailable, never zero.",
       "ownerIsolation": "ctx.userId only; every projection is filtered by the authenticated owner.",
@@ -92,17 +46,32 @@
       "preconditionsAndExpectedRevisions": "Capture observedAt, Game Day, source refs and revisions; refresh before any later action.",
       "idempotencyAndDuplicateHandling": "Read-only; request-scoped snapshot ID; no domain mutation.",
       "transactionBoundary": "Bounded read snapshot; release all DB locks before any provider request.",
-      "executionReceipt": "Return SnapshotReceipt with observedAt/sourceRefs; never label it a write receipt.",
+      "executionReceipt": "Returns a bounded, tool-specific output matching #/definitions/TodayContextOutputV1; never treat it as a mutation receipt.",
       "failureAndReconciliation": "Return a field as unavailable on partial read failure; do not fill with inferred values.",
       "correctionOrCompensation": "Refresh snapshot; reads have no compensation.",
       "initialAvailabilityMilestone": "A1"
     },
     {
-      "id": "read.catalog_search", "schemaVersion": 1, "class": "read", "availability": "A1",
+      "id": "read.catalog_search",
+      "schemaVersion": 1,
+      "class": "read",
+      "availability": "A1",
       "existingService": "src/server/courses.ts#listCourses,getCourse; subjects/chapters/test_sources tables",
       "requiredAdaptation": "Add bounded normalized Persian/English alias search with explicit owner/visibility checks and stable candidate IDs.",
-      "inputSchema": { "$ref": "#/$defs/CatalogSearchInput" }, "outputSchema": { "type": "array", "items": { "$ref": "#/$defs/Candidate" }, "maxItems": 10 },
-      "requiredFields": ["entityType", "query"], "optionalFields": ["subjectRef", "limit"],
+      "inputSchema": {
+        "$ref": "#/definitions/CatalogSearchInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/CatalogSearchOutputV1"
+      },
+      "requiredFields": [
+        "entityType",
+        "query"
+      ],
+      "optionalFields": [
+        "subjectRef",
+        "limit"
+      ],
       "entityResolution": "Exact ID/name first, then normalized aliases; return ranked candidates; zero or multiple plausible matches requires clarification.",
       "factProvenance": "Candidate IDs/display names are domain_verified; user wording is user_explicit; match score is never certainty.",
       "ownerIsolation": "Static subject/chapter rows are catalog-scoped; courses/lessons must verify course visibility and lesson relationship for ctx.userId.",
@@ -111,17 +80,31 @@
       "preconditionsAndExpectedRevisions": "Verify selected candidate still exists and relationship/owner visibility before using it.",
       "idempotencyAndDuplicateHandling": "Read-only; bounded query and stable candidate IDs.",
       "transactionBoundary": "Read only; no provider call inside DB transaction.",
-      "executionReceipt": "Candidate list includes stable entity refs and match basis.",
+      "executionReceipt": "Returns a bounded, tool-specific output matching #/definitions/CatalogSearchOutputV1; never treat it as a mutation receipt.",
       "failureAndReconciliation": "Unknown ID, stale reference or ambiguous alias yields no selected entity.",
       "correctionOrCompensation": "User selects another candidate or none; no mutation to undo.",
       "initialAvailabilityMilestone": "A1"
     },
     {
-      "id": "read.focus_sessions", "schemaVersion": 1, "class": "read", "availability": "A1",
+      "id": "read.focus_sessions",
+      "schemaVersion": 1,
+      "class": "read",
+      "availability": "A1",
       "existingService": "src/server/focus.ts#openSession,sessionsForDay,focusMinutesForDay",
       "requiredAdaptation": "Expose recorded minutes separately from live elapsed time; return only requested day range.",
-      "inputSchema": { "$ref": "#/$defs/FocusReadInput" }, "outputSchema": { "$ref": "#/$defs/SnapshotReceipt" },
-      "requiredFields": ["fromDay", "toDay"], "optionalFields": ["includeActive"],
+      "inputSchema": {
+        "$ref": "#/definitions/FocusReadInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/FocusSessionsOutputV1"
+      },
+      "requiredFields": [
+        "fromDay",
+        "toDay"
+      ],
+      "optionalFields": [
+        "includeActive"
+      ],
       "entityResolution": "Session IDs are server-returned; user never supplies a free-form owner/session join.",
       "factProvenance": "Ended/manual sessions and current status are domain_verified; elapsed time is not a recorded fact.",
       "ownerIsolation": "Filter every row by ctx.userId; verify referenced session owner before action.",
@@ -130,17 +113,28 @@
       "preconditionsAndExpectedRevisions": "Expose updatedAt/status for session state; overlap check repeats at write time.",
       "idempotencyAndDuplicateHandling": "Read-only; overlap/duplicate analysis is advisory and repeated at mutation boundary.",
       "transactionBoundary": "Bounded read; no locks held during provider call.",
-      "executionReceipt": "SnapshotReceipt with session IDs and observedAt.",
+      "executionReceipt": "Returns a bounded, tool-specific output matching #/definitions/FocusSessionsOutputV1; never treat it as a mutation receipt.",
       "failureAndReconciliation": "If live session cannot be read, do not log a new overlapping session.",
       "correctionOrCompensation": "Refresh; changes use a separate approved action.",
       "initialAvailabilityMilestone": "A1"
     },
     {
-      "id": "read.tests_day", "schemaVersion": 1, "class": "read", "availability": "A1",
+      "id": "read.tests_day",
+      "schemaVersion": 1,
+      "class": "read",
+      "availability": "A1",
       "existingService": "src/server/tests.ts#testsForDay",
       "requiredAdaptation": "Return bounded aggregate and selected source refs; omit free-text note unless its sharing scope was granted.",
-      "inputSchema": { "$ref": "#/$defs/GameDayReadInput" }, "outputSchema": { "$ref": "#/$defs/SnapshotReceipt" },
-      "requiredFields": ["gameDay"], "optionalFields": [],
+      "inputSchema": {
+        "$ref": "#/definitions/GameDayReadInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/TestsDayOutputV1"
+      },
+      "requiredFields": [
+        "gameDay"
+      ],
+      "optionalFields": [],
       "entityResolution": "Test IDs/source IDs come from owner-scoped rows and catalog refs.",
       "factProvenance": "Counts and subject refs are domain_verified; interpretations remain inferred suggestions.",
       "ownerIsolation": "Filter by ctx.userId and verify test/source owner or catalog visibility.",
@@ -149,17 +143,29 @@
       "preconditionsAndExpectedRevisions": "Include log revision for correction proposals; never infer missing counts.",
       "idempotencyAndDuplicateHandling": "Read-only; use as one input to semantic duplicate detection, not a guarantee.",
       "transactionBoundary": "Bounded read only.",
-      "executionReceipt": "SnapshotReceipt with source IDs and observedAt.",
+      "executionReceipt": "Returns a bounded, tool-specific output matching #/definitions/TestsDayOutputV1; never treat it as a mutation receipt.",
       "failureAndReconciliation": "Unavailable counts remain unknown; no guessed zero.",
       "correctionOrCompensation": "Correction is a separate action with exact target and approval.",
       "initialAvailabilityMilestone": "A1"
     },
     {
-      "id": "read.personal_tasks", "schemaVersion": 1, "class": "read", "availability": "A1",
+      "id": "read.personal_tasks",
+      "schemaVersion": 1,
+      "class": "read",
+      "availability": "A1",
       "existingService": "src/server/personalTasks.ts#listPersonalTasks",
       "requiredAdaptation": "Bound results and exclude title unless title sharing is granted.",
-      "inputSchema": { "$ref": "#/$defs/TaskReadInput" }, "outputSchema": { "$ref": "#/$defs/SnapshotReceipt" },
-      "requiredFields": [], "optionalFields": ["status", "limit"],
+      "inputSchema": {
+        "$ref": "#/definitions/TaskReadInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/PersonalTasksOutputV1"
+      },
+      "requiredFields": [],
+      "optionalFields": [
+        "status",
+        "limit"
+      ],
       "entityResolution": "Task ID is returned by server; title matching is ambiguous until user selection.",
       "factProvenance": "Task status/title are domain_verified; due date is unsupported and must remain absent.",
       "ownerIsolation": "Filter and recheck task.userId = ctx.userId.",
@@ -168,17 +174,30 @@
       "preconditionsAndExpectedRevisions": "Capture task updatedAt/status before update or completion.",
       "idempotencyAndDuplicateHandling": "Read-only; does not dedupe semantic task creation.",
       "transactionBoundary": "Bounded read only.",
-      "executionReceipt": "SnapshotReceipt; no write status.",
+      "executionReceipt": "Returns a bounded, tool-specific output matching #/definitions/PersonalTasksOutputV1; never treat it as a mutation receipt.",
       "failureAndReconciliation": "Missing task returns no candidate; do not synthesize dueOn.",
       "correctionOrCompensation": "Refresh; task update uses separate approval-bound command.",
       "initialAvailabilityMilestone": "A1"
     },
     {
-      "id": "read.study_log_history", "schemaVersion": 1, "class": "read", "availability": "A2",
+      "id": "read.study_log_history",
+      "schemaVersion": 1,
+      "class": "read",
+      "availability": "A2",
       "existingService": "src/server/studyLogs.ts#listStudyLogs,dueStudyLogReviews,dueStudyLogReviewSummary",
       "requiredAdaptation": "Separate status/counts from sourceText and recall content; page through existing bounded cursor.",
-      "inputSchema": { "$ref": "#/$defs/StudyLogReadInput" }, "outputSchema": { "$ref": "#/$defs/SnapshotReceipt" },
-      "requiredFields": [], "optionalFields": ["limit", "cursor", "dueOn"],
+      "inputSchema": {
+        "$ref": "#/definitions/StudyLogReadInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/StudyLogHistoryOutputV1"
+      },
+      "requiredFields": [],
+      "optionalFields": [
+        "limit",
+        "cursor",
+        "dueOn"
+      ],
       "entityResolution": "Study Log and fixed review IDs are returned from rows filtered by owner.",
       "factProvenance": "Status, date, and due state are domain_verified; source text is user-provided sensitive content.",
       "ownerIsolation": "Every log and review query filters by ctx.userId.",
@@ -187,17 +206,30 @@
       "preconditionsAndExpectedRevisions": "Include status/updatedAt; action rechecks target and edit eligibility.",
       "idempotencyAndDuplicateHandling": "Read-only; existing request reconciliation remains authoritative.",
       "transactionBoundary": "Bounded page read; no provider call inside transaction.",
-      "executionReceipt": "SnapshotReceipt only.",
+      "executionReceipt": "Returns a bounded, tool-specific output matching #/definitions/StudyLogHistoryOutputV1; never treat it as a mutation receipt.",
       "failureAndReconciliation": "Stale cursor or missing row triggers refresh, not a guessed status.",
       "correctionOrCompensation": "Study Log corrections use current retry/edit workflow or manual route.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "read.forge_reviews", "schemaVersion": 1, "class": "read", "availability": "A2",
+      "id": "read.forge_reviews",
+      "schemaVersion": 1,
+      "class": "read",
+      "availability": "A2",
       "existingService": "src/server/forge.ts#listErrors,allCards and Study Log due-review summary",
       "requiredAdaptation": "Keep adaptive Forge cards separate from fixed Study Log recalls; bound to 20 results.",
-      "inputSchema": { "$ref": "#/$defs/ForgeReadInput" }, "outputSchema": { "$ref": "#/$defs/SnapshotReceipt" },
-      "requiredFields": ["dueOn"], "optionalFields": ["limit"],
+      "inputSchema": {
+        "$ref": "#/definitions/ForgeReadInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ForgeReviewsOutputV1"
+      },
+      "requiredFields": [
+        "dueOn"
+      ],
+      "optionalFields": [
+        "limit"
+      ],
       "entityResolution": "Return exact card/error IDs and linked chapter/test IDs; do not resolve from takeaway text alone.",
       "factProvenance": "Existing review/card status is domain_verified; gap descriptions remain user-reported unless tied to a test.",
       "ownerIsolation": "Filter cards/errors by ctx.userId and verify linked records.",
@@ -206,17 +238,30 @@
       "preconditionsAndExpectedRevisions": "Capture status, dueOn and updatedAt for any later action.",
       "idempotencyAndDuplicateHandling": "Read-only; do not create a second card from a duplicate report.",
       "transactionBoundary": "Bounded read only.",
-      "executionReceipt": "SnapshotReceipt only.",
+      "executionReceipt": "Returns a bounded, tool-specific output matching #/definitions/ForgeReviewsOutputV1; never treat it as a mutation receipt.",
       "failureAndReconciliation": "Stale queue refresh; no automatic answer, skip or reschedule.",
       "correctionOrCompensation": "Card changes use exact item action; unsupported correction routes to Forge UI.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "read.reflection_status", "schemaVersion": 1, "class": "read", "availability": "A2",
+      "id": "read.reflection_status",
+      "schemaVersion": 1,
+      "class": "read",
+      "availability": "A2",
       "existingService": "src/server/checkins.ts#getCheckin; src/server/reviews.ts#getNightly,hasNightlyReview",
       "requiredAdaptation": "Return answered/missing/declined status by field; keep check-in separate from Nightly Review and omit text unless requested locally.",
-      "inputSchema": { "$ref": "#/$defs/ReflectionReadInput" }, "outputSchema": { "$ref": "#/$defs/SnapshotReceipt" },
-      "requiredFields": ["gameDay"], "optionalFields": ["fields"],
+      "inputSchema": {
+        "$ref": "#/definitions/ReflectionReadInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ReflectionStatusOutputV1"
+      },
+      "requiredFields": [
+        "gameDay"
+      ],
+      "optionalFields": [
+        "fields"
+      ],
       "entityResolution": "Game Day derives from user timezone and rollover; field keys use a server allowlist.",
       "factProvenance": "Saved values are domain_verified; absent/null is unknown, not zero/false; decline remains declined.",
       "ownerIsolation": "Filter by ctx.userId and exact day.",
@@ -225,17 +270,31 @@
       "preconditionsAndExpectedRevisions": "Return row updatedAt and edit-window eligibility; patch adapter rechecks both.",
       "idempotencyAndDuplicateHandling": "Read-only; same-day state read does not imply a write.",
       "transactionBoundary": "Bounded read; no shared KV write.",
-      "executionReceipt": "SnapshotReceipt only.",
+      "executionReceipt": "Returns a bounded, tool-specific output matching #/definitions/ReflectionStatusOutputV1; never treat it as a mutation receipt.",
       "failureAndReconciliation": "Unavailable or stale fields remain unknown; do not claim a day is closed.",
       "correctionOrCompensation": "Patch only the explicit answered field; manual form remains available.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "read.sleep_habits", "schemaVersion": 1, "class": "read", "availability": "A2",
+      "id": "read.sleep_habits",
+      "schemaVersion": 1,
+      "class": "read",
+      "availability": "A2",
       "existingService": "src/server/rest.ts#programView; src/server/habits.ts#listHabits,habitStats",
       "requiredAdaptation": "Return only selected dates/fields; never include private habit notes by default.",
-      "inputSchema": { "$ref": "#/$defs/SleepHabitReadInput" }, "outputSchema": { "$ref": "#/$defs/SnapshotReceipt" },
-      "requiredFields": ["fromDay", "toDay"], "optionalFields": ["habitRef"],
+      "inputSchema": {
+        "$ref": "#/definitions/SleepHabitReadInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/SleepHabitsOutputV1"
+      },
+      "requiredFields": [
+        "fromDay",
+        "toDay"
+      ],
+      "optionalFields": [
+        "habitRef"
+      ],
       "entityResolution": "Habit IDs are returned from the owner's habit list; dates use the owner timezone/Game Day rules.",
       "factProvenance": "Explicit sleep records and habit logs are domain_verified; not-applicable/missing remain distinct.",
       "ownerIsolation": "Filter sleep and habit rows by ctx.userId; validate habitRef ownership.",
@@ -244,17 +303,31 @@
       "preconditionsAndExpectedRevisions": "Return date and updatedAt/createdAt fingerprint; mutation checks existing date row.",
       "idempotencyAndDuplicateHandling": "Read-only; compare date rows before proposing replacement.",
       "transactionBoundary": "Bounded read only.",
-      "executionReceipt": "SnapshotReceipt only.",
+      "executionReceipt": "Returns a bounded, tool-specific output matching #/definitions/SleepHabitsOutputV1; never treat it as a mutation receipt.",
       "failureAndReconciliation": "Missing logs are unknown, never inferred completion or sleep duration.",
       "correctionOrCompensation": "Use an approved date-specific replacement or manual workflow.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "read.capacity_plan", "schemaVersion": 1, "class": "read", "availability": "A1",
+      "id": "read.capacity_plan",
+      "schemaVersion": 1,
+      "class": "read",
+      "availability": "A1",
       "existingService": "src/server/plan.ts#getWindows,getExceptions,capacityView; src/domain/planner.ts",
       "requiredAdaptation": "Add a pure plan snapshot; do not call planView/ensurePlan until their initial-plan write is separated from reads.",
-      "inputSchema": { "$ref": "#/$defs/CapacityReadInput" }, "outputSchema": { "$ref": "#/$defs/SnapshotReceipt" },
-      "requiredFields": ["fromDay", "toDay"], "optionalFields": ["includePlan"],
+      "inputSchema": {
+        "$ref": "#/definitions/CapacityReadInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/CapacityPlanOutputV1"
+      },
+      "requiredFields": [
+        "fromDay",
+        "toDay"
+      ],
+      "optionalFields": [
+        "includePlan"
+      ],
       "entityResolution": "Week/item IDs and protected constraints come from server plan state; date range bounded to 14 days for A1.",
       "factProvenance": "Saved capacity is domain_verified; model-derived options are proposals only.",
       "ownerIsolation": "KV and plan rows filtered by ctx.userId.",
@@ -263,17 +336,37 @@
       "preconditionsAndExpectedRevisions": "Include KV updatedAt and stable plan fingerprint; recheck before applying any diff.",
       "idempotencyAndDuplicateHandling": "Read-only; ensurePlan side effect is prohibited in this adapter.",
       "transactionBoundary": "Pure read snapshot; no plan initialization or triage.",
-      "executionReceipt": "SnapshotReceipt only.",
+      "executionReceipt": "Returns a bounded, tool-specific output matching #/definitions/CapacityPlanOutputV1; never treat it as a mutation receipt.",
       "failureAndReconciliation": "If no plan exists, return `planAvailable=false`; do not generate one as a read fallback.",
       "correctionOrCompensation": "Changes use a separately previewed plan/capacity action.",
       "initialAvailabilityMilestone": "A1"
     },
     {
-      "id": "proposal.focus_log", "schemaVersion": 1, "class": "proposal", "availability": "A1",
+      "id": "proposal.focus_log",
+      "schemaVersion": 1,
+      "class": "proposal",
+      "availability": "A1.2",
       "existingService": "src/server/focus.ts#manualFocus (execution only)",
-      "requiredAdaptation": "Normalize an explicit report into FocusLogInput; store proposal only; search recorded focus/active session for overlap.",
-      "inputSchema": { "$ref": "#/$defs/FocusLogInput" }, "outputSchema": { "$ref": "#/$defs/ProposalReceipt" },
-      "requiredFields": ["gameDay", "minutes", "kind"], "optionalFields": ["localStart", "subjectRef", "chapterRef", "note"],
+      "requiredAdaptation": "Require explicit local start plus duration or a verified local start/end interval. Keep local calendar date distinct from Game Day; manualFocus currently accepts day/start and stores day as gameDay. Verify timezone, DST, rollover mapping, active/recent-session overlap and semantic duplicates before dispatch; reject ambiguous/nonexistent local times. Use the existing neutral other kind default only when no specific kind was stated.",
+      "inputSchema": {
+        "$ref": "#/definitions/FocusLogInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ProposalResultV1"
+      },
+      "requiredFields": [
+        "gameDay",
+        "localDate",
+        "localStart",
+        "minutes"
+      ],
+      "optionalFields": [
+        "kind (defaults to domain-neutral other)",
+        "localEnd (user-verified interval end)",
+        "subjectRef",
+        "chapterRef",
+        "note"
+      ],
       "entityResolution": "Resolve course/chapter to one owner-visible candidate; require clarification on ambiguity.",
       "factProvenance": "Only user-explicit duration/date/kind/entity facts may be proposed; inferred duration is missing.",
       "ownerIsolation": "Proposal belongs to ctx.userId; resolved refs must be owner/catalog-visible.",
@@ -282,17 +375,39 @@
       "preconditionsAndExpectedRevisions": "Server records current active-session and overlap snapshot; exact target Game Day; no future end time.",
       "idempotencyAndDuplicateHandling": "Proposal keyed by run/action; semantic overlap becomes clarification, not a second write.",
       "transactionBoundary": "Persist proposal/action only; no focus row/event until execution engine dispatches.",
-      "executionReceipt": "ProposalReceipt, never a saved focus receipt.",
+      "executionReceipt": "Returns ProposalResultV1 only; no domain write or success receipt.",
       "failureAndReconciliation": "Missing start/date or overlap blocks dispatch; timeout before mutation is not success.",
       "correctionOrCompensation": "Correction targets exact focus record with expected revision; no generic undo.",
-      "initialAvailabilityMilestone": "A1"
+      "initialAvailabilityMilestone": "A1.2"
     },
     {
-      "id": "proposal.test_log", "schemaVersion": 1, "class": "proposal", "availability": "A1",
+      "id": "proposal.test_log",
+      "schemaVersion": 1,
+      "class": "proposal",
+      "availability": "A1.2",
       "existingService": "src/server/tests.ts#logTest (execution only)",
-      "requiredAdaptation": "Normalize explicit counts and refs; validate sum and duplicate candidates before proposing.",
-      "inputSchema": { "$ref": "#/$defs/TestLogInput" }, "outputSchema": { "$ref": "#/$defs/ProposalReceipt" },
-      "requiredFields": ["gameDay", "correct", "wrong", "blank"], "optionalFields": ["subjectRef", "chapterRef", "sourceRef", "choices", "seconds", "interleaved", "note"],
+      "requiredAdaptation": "Require explicit or domain-verified correct/wrong/blank and score-affecting choices. Never use domain defaults blank=0 or choices=4 for unknown facts. Validate total 1–1,000, relationships, source/entity ownership and duplicates in the write transaction.",
+      "inputSchema": {
+        "$ref": "#/definitions/TestLogInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ProposalResultV1"
+      },
+      "requiredFields": [
+        "gameDay",
+        "correct",
+        "wrong",
+        "blank",
+        "choices"
+      ],
+      "optionalFields": [
+        "subjectRef",
+        "chapterRef",
+        "sourceRef",
+        "seconds",
+        "interleaved",
+        "note"
+      ],
       "entityResolution": "Resolve subject/chapter/source locally; do not guess source or chapter.",
       "factProvenance": "Counts must be explicit or domain-verified; model inference is not accepted for counts.",
       "ownerIsolation": "Proposal owner is ctx.userId; refs checked against owner/catalog visibility.",
@@ -301,17 +416,28 @@
       "preconditionsAndExpectedRevisions": "Check nonnegative counts, domain sum, source/entity existence and nearby duplicate logs.",
       "idempotencyAndDuplicateHandling": "Proposal key is run/action; semantically similar entries are held for reconciliation.",
       "transactionBoundary": "Proposal only; execution uses one user transaction with event/projection/receipt.",
-      "executionReceipt": "ProposalReceipt only.",
+      "executionReceipt": "Returns ProposalResultV1 only; no domain write or success receipt.",
       "failureAndReconciliation": "Missing counts or invalid total becomes a question; never default unknown to zero.",
       "correctionOrCompensation": "Corrections require exact testLogRef and approval; deletion not exposed.",
-      "initialAvailabilityMilestone": "A1"
+      "initialAvailabilityMilestone": "A1.2"
     },
     {
-      "id": "proposal.personal_task_create", "schemaVersion": 1, "class": "proposal", "availability": "A1",
+      "id": "proposal.personal_task_create",
+      "schemaVersion": 1,
+      "class": "proposal",
+      "availability": "A1.2",
       "existingService": "src/server/personalTasks.ts#createPersonalTask (execution only)",
-      "requiredAdaptation": "Only map an explicit user request/report to a title; service has no due-date fields.",
-      "inputSchema": { "$ref": "#/$defs/TaskCreateInput" }, "outputSchema": { "$ref": "#/$defs/ProposalReceipt" },
-      "requiredFields": ["title"], "optionalFields": [],
+      "requiredAdaptation": "A1.3 supports create only; trim and validate title (1–200 chars), require server request key, and surface semantic duplicates. No due date is supported; do not claim scheduling.",
+      "inputSchema": {
+        "$ref": "#/definitions/TaskCreateInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ProposalResultV1"
+      },
+      "requiredFields": [
+        "title"
+      ],
+      "optionalFields": [],
       "entityResolution": "No entity ref for create; duplicate-title matching may trigger confirmation, never silent merge.",
       "factProvenance": "Title is user_explicit; due date is not part of this contract.",
       "ownerIsolation": "Proposal and task owner derive from ctx.userId.",
@@ -320,17 +446,34 @@
       "preconditionsAndExpectedRevisions": "Title length/normalization validated; no invented due date or schedule.",
       "idempotencyAndDuplicateHandling": "Server creates stable operation key; exact retry returns original; conflicting payload fails.",
       "transactionBoundary": "Proposal only; task/event/operation/receipt commit atomically on execution.",
-      "executionReceipt": "ProposalReceipt only.",
+      "executionReceipt": "Returns ProposalResultV1 only; no domain write or success receipt.",
       "failureAndReconciliation": "Uncertain outcome looked up by server operation key before retry.",
       "correctionOrCompensation": "Rename requires separate approved update; delete is unavailable.",
-      "initialAvailabilityMilestone": "A1"
+      "initialAvailabilityMilestone": "A1.2"
     },
     {
-      "id": "proposal.study_log_draft", "schemaVersion": 1, "class": "proposal", "availability": "A2",
+      "id": "proposal.study_log_draft",
+      "schemaVersion": 1,
+      "class": "proposal",
+      "availability": "A2",
       "existingService": "src/server/studyLogs.ts#submitStudyLog; no local-draft service exists",
       "requiredAdaptation": "Create a separate local-only draft state; do not call submitStudyLog or remote evaluator.",
-      "inputSchema": { "$ref": "#/$defs/StudyLogDraftInput" }, "outputSchema": { "$ref": "#/$defs/ProposalReceipt" },
-      "requiredFields": ["topic", "sourceText"], "optionalFields": ["studiedOn", "courseRef", "lessonRef", "chapterRef"],
+      "inputSchema": {
+        "$ref": "#/definitions/StudyLogDraftInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ProposalResultV1"
+      },
+      "requiredFields": [
+        "topic",
+        "sourceText"
+      ],
+      "optionalFields": [
+        "studiedOn",
+        "courseRef",
+        "lessonRef",
+        "chapterRef"
+      ],
       "entityResolution": "Course/lesson/chapter relationships are verified locally; ambiguous references remain missing.",
       "factProvenance": "Notes/topic are user_explicit; source-grounded recall is not created at proposal time.",
       "ownerIsolation": "Draft and linked refs are bound to ctx.userId.",
@@ -339,17 +482,30 @@
       "preconditionsAndExpectedRevisions": "Require source text and supported date/ref checks; retain original text for user review.",
       "idempotencyAndDuplicateHandling": "Stable draft request key; same payload returns same draft; changed payload creates explicit revision.",
       "transactionBoundary": "Draft plus action record in one owner transaction; no provider call.",
-      "executionReceipt": "ProposalReceipt until the local draft row commits; then a local draft receipt, not a Study Log analysis receipt.",
+      "executionReceipt": "Returns ProposalResultV1 only; no domain write or success receipt.",
       "failureAndReconciliation": "Never claim reviews were scheduled; reconcile by draft key.",
       "correctionOrCompensation": "User may edit/discard draft before remote submission; no source log is silently rewritten.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "proposal.reflection_patch", "schemaVersion": 1, "class": "proposal", "availability": "A2",
+      "id": "proposal.reflection_patch",
+      "schemaVersion": 1,
+      "class": "proposal",
+      "availability": "A2",
       "existingService": "src/server/checkins.ts#saveCheckin; src/server/reviews.ts#saveNightly",
       "requiredAdaptation": "Produce only explicitly answered fields for the selected target; preserve check-in/nightly separation.",
-      "inputSchema": { "$ref": "#/$defs/CheckinPatchInput" }, "outputSchema": { "$ref": "#/$defs/ProposalReceipt" },
-      "requiredFields": ["gameDay"], "optionalFields": ["one or more explicit reflection fields"],
+      "inputSchema": {
+        "$ref": "#/definitions/CheckinPatchInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ProposalResultV1"
+      },
+      "requiredFields": [
+        "gameDay"
+      ],
+      "optionalFields": [
+        "one or more explicit reflection fields"
+      ],
       "entityResolution": "Target is exact Game Day and selected check-in or nightly record; no implicit day-close target.",
       "factProvenance": "Only answered fields are user_explicit; skipped/declined fields remain unchanged or declined.",
       "ownerIsolation": "ctx.userId and exact Game Day; values never copied across days.",
@@ -358,17 +514,30 @@
       "preconditionsAndExpectedRevisions": "Capture row updatedAt and existing answered fields; respect 24-hour check-in edit rule.",
       "idempotencyAndDuplicateHandling": "One server key per patch; same key/different field values conflicts.",
       "transactionBoundary": "Proposal only; patch merge and receipt commit with domain event.",
-      "executionReceipt": "ProposalReceipt only.",
+      "executionReceipt": "Returns ProposalResultV1 only; no domain write or success receipt.",
       "failureAndReconciliation": "Stale row or expired edit window requires refresh/manual workflow.",
       "correctionOrCompensation": "A subsequent field patch uses new key and exact target; no day close/reward mutation.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "proposal.plan_diff", "schemaVersion": 1, "class": "proposal", "availability": "A4",
+      "id": "proposal.plan_diff",
+      "schemaVersion": 1,
+      "class": "proposal",
+      "availability": "A4",
       "existingService": "src/server/plan.ts#planView,generatePlan,moveItem; src/domain/planner.ts",
       "requiredAdaptation": "Compute a server-side validated before/after diff; model cannot call generatePlan.",
-      "inputSchema": { "$ref": "#/$defs/PlanDiffInput" }, "outputSchema": { "$ref": "#/$defs/ProposalReceipt" },
-      "requiredFields": ["fromPlanRevision", "moves", "reason"], "optionalFields": [],
+      "inputSchema": {
+        "$ref": "#/definitions/PlanDiffInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ProposalResultV1"
+      },
+      "requiredFields": [
+        "fromPlanRevision",
+        "moves",
+        "reason"
+      ],
+      "optionalFields": [],
       "entityResolution": "Plan item IDs and target week bounds come from current server snapshot.",
       "factProvenance": "User plan request is explicit; computed capacity and prerequisites are domain_verified; suggestion rationale is inference.",
       "ownerIsolation": "All plan items, capacity and constraints are scoped to ctx.userId.",
@@ -377,17 +546,38 @@
       "preconditionsAndExpectedRevisions": "Approval binds plan fingerprint, protected rules, policy version and exact diff; stale plan expires approval.",
       "idempotencyAndDuplicateHandling": "Action key plus canonical diff hash; same retry returns receipt; changed diff needs new approval.",
       "transactionBoundary": "Proposal is read/metadata only; applying a diff is one short owner transaction.",
-      "executionReceipt": "ProposalReceipt until apply; ActionReceipt only after plan rows/event commit.",
+      "executionReceipt": "Returns ProposalResultV1 only; no domain write or success receipt.",
       "failureAndReconciliation": "Capacity/prerequisite validation failure returns no partial plan write.",
       "correctionOrCompensation": "New approved reverse diff where valid; no generic plan undo.",
       "initialAvailabilityMilestone": "A4"
     },
     {
-      "id": "mutation.focus.manual_log", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A1",
+      "id": "mutation.focus.manual_log",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A1.3",
       "existingService": "src/server/focus.ts#manualFocus",
-      "requiredAdaptation": "Require server operation key; add overlap/duplicate check and owner-checked entity refs within same transaction.",
-      "inputSchema": { "$ref": "#/$defs/FocusLogInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["gameDay", "minutes", "kind"], "optionalFields": ["localStart", "subjectRef", "chapterRef", "note"],
+      "requiredAdaptation": "Require explicit local start plus duration or a verified local start/end interval. Keep local calendar date distinct from Game Day; manualFocus currently accepts day/start and stores day as gameDay. Verify timezone, DST, rollover mapping, active/recent-session overlap and semantic duplicates before dispatch; reject ambiguous/nonexistent local times. Use the existing neutral other kind default only when no specific kind was stated.",
+      "inputSchema": {
+        "$ref": "#/definitions/FocusLogInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "gameDay",
+        "localDate",
+        "localStart",
+        "minutes"
+      ],
+      "optionalFields": [
+        "kind (defaults to domain-neutral other)",
+        "localEnd (user-verified interval end)",
+        "subjectRef",
+        "chapterRef",
+        "note"
+      ],
       "entityResolution": "One exact subject/chapter pair; ambiguous candidates stop before mutation.",
       "factProvenance": "Only explicit or domain-verified facts; no duration/date inference.",
       "ownerIsolation": "ctx.userId from session; validate all referenced rows and created row owner.",
@@ -396,17 +586,40 @@
       "preconditionsAndExpectedRevisions": "No conflicting active session/time interval; date in user timezone; end not in future; refs still valid.",
       "idempotencyAndDuplicateHandling": "Server-generated immutable operation key maps to clientRequestId; exact retry returns original receipt; same key/different hash conflicts; semantic overlap requires confirmation.",
       "transactionBoundary": "Focus row, event/projection, agent operation key and receipt in one withUserTransaction; no provider call inside.",
-      "executionReceipt": "ActionReceipt references exact focus session and event; success only after commit/readback.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "After timeout, lookup operation key/event before retry; uncertain blocks duplicate creation.",
       "correctionOrCompensation": "Exact manual record correction with expected revision and approval; no timer stop/discard as compensation.",
-      "initialAvailabilityMilestone": "A1"
+      "initialAvailabilityMilestone": "A1.3"
     },
     {
-      "id": "mutation.tests.log", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A1",
+      "id": "mutation.tests.log",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A1.3",
       "existingService": "src/server/tests.ts#logTest",
-      "requiredAdaptation": "Require operation key; repeat count/entity/duplicate validation inside write transaction.",
-      "inputSchema": { "$ref": "#/$defs/TestLogInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["gameDay", "correct", "wrong", "blank"], "optionalFields": ["subjectRef", "chapterRef", "sourceRef", "choices", "seconds", "interleaved", "note"],
+      "requiredAdaptation": "Require explicit or domain-verified correct/wrong/blank and score-affecting choices. Never use domain defaults blank=0 or choices=4 for unknown facts. Validate total 1–1,000, relationships, source/entity ownership and duplicates in the write transaction.",
+      "inputSchema": {
+        "$ref": "#/definitions/TestLogInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "gameDay",
+        "correct",
+        "wrong",
+        "blank",
+        "choices"
+      ],
+      "optionalFields": [
+        "subjectRef",
+        "chapterRef",
+        "sourceRef",
+        "seconds",
+        "interleaved",
+        "note"
+      ],
       "entityResolution": "Verify source belongs to selected subject/chapter or is an explicitly valid global source.",
       "factProvenance": "Counts/source are explicit or domain-verified; no inferred score, wrong-answer cause or subject.",
       "ownerIsolation": "ctx.userId and exact source/catalog refs; event and test row owner match.",
@@ -415,17 +628,29 @@
       "preconditionsAndExpectedRevisions": "Counts nonnegative; totals validated; duplicate test report checked against same session/day/source; referenced session owner verified.",
       "idempotencyAndDuplicateHandling": "Server operation key; same request returns prior event/row; conflicting payload returns conflict; semantic duplicate pauses.",
       "transactionBoundary": "Test row, event/projection, operation key and receipt in one owner transaction.",
-      "executionReceipt": "ActionReceipt references testLog ID and `test.logged` event after commit.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "No receipt until commit; timeout checks event key before retry; preserve partial outcomes by action ID.",
       "correctionOrCompensation": "Exact test correction requires R2 approval; delete is forbidden in Agent catalog.",
-      "initialAvailabilityMilestone": "A1"
+      "initialAvailabilityMilestone": "A1.3"
     },
     {
-      "id": "mutation.personal_task.create", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A1",
+      "id": "mutation.personal_task.create",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A1.3",
       "existingService": "src/server/personalTasks.ts#createPersonalTask",
-      "requiredAdaptation": "Reuse mandatory clientRequestId; add semantic duplicate confirmation and operation receipt integration.",
-      "inputSchema": { "$ref": "#/$defs/TaskCreateInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["title"], "optionalFields": [],
+      "requiredAdaptation": "A1.3 supports create only; trim and validate title (1–200 chars), require server request key, and surface semantic duplicates. No due date is supported; do not claim scheduling.",
+      "inputSchema": {
+        "$ref": "#/definitions/TaskCreateInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "title"
+      ],
+      "optionalFields": [],
       "entityResolution": "No target entity; if title resembles an open task, present candidate and ask whether to reuse.",
       "factProvenance": "Title must be user_explicit; no inferred due date or schedule.",
       "ownerIsolation": "Task owner is ctx.userId; never take user_id from input.",
@@ -434,17 +659,32 @@
       "preconditionsAndExpectedRevisions": "Title length and exact user intent verified; current service has no due date field.",
       "idempotencyAndDuplicateHandling": "Stable server operation key; service replay returns original row; same key/different title conflicts.",
       "transactionBoundary": "Task/event/operation/receipt in one transaction.",
-      "executionReceipt": "ActionReceipt references task ID and personal_task.created event.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "Re-read by operation key before retry; never say created from a model response.",
       "correctionOrCompensation": "Rename via separate approved update; no Agent delete.",
-      "initialAvailabilityMilestone": "A1"
+      "initialAvailabilityMilestone": "A1.3"
     },
     {
-      "id": "mutation.personal_task.update", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A2",
+      "id": "mutation.personal_task.update",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A2",
       "existingService": "src/server/personalTasks.ts#updatePersonalTask",
       "requiredAdaptation": "Add expected updatedAt/status comparison and receipt; service has request key but no revision parameter.",
-      "inputSchema": { "$ref": "#/$defs/TaskUpdateInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["taskRef"], "optionalFields": ["title", "status"],
+      "inputSchema": {
+        "$ref": "#/definitions/TaskUpdateInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "taskRef"
+      ],
+      "optionalFields": [
+        "title",
+        "status"
+      ],
       "entityResolution": "Task must be selected by stable owner-scoped ID; title search alone is ambiguous.",
       "factProvenance": "Requested new title/status must be explicit; completion is never inferred from focus time.",
       "ownerIsolation": "Check taskRef.owner = ctx.userId in read and write predicates.",
@@ -453,17 +693,35 @@
       "preconditionsAndExpectedRevisions": "Require exact updatedAt/status and compare inside transaction.",
       "idempotencyAndDuplicateHandling": "Server operation key plus canonical diff; key reuse with another diff conflicts.",
       "transactionBoundary": "Task update/event/receipt commit together.",
-      "executionReceipt": "ActionReceipt references task ID and exact changed fields.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "Stale target returns stale; retry only after new snapshot and approval.",
       "correctionOrCompensation": "New action restoring prior title/status with approval; no generic undo.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "mutation.study_log.local_draft", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A2",
+      "id": "mutation.study_log.local_draft",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A2",
       "existingService": "No local draft service; src/server/studyLogs.ts#submitStudyLog currently creates and evaluates a submitted log.",
       "requiredAdaptation": "Add local-only draft table/state; never invoke remote evaluator from this tool.",
-      "inputSchema": { "$ref": "#/$defs/StudyLogDraftInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["topic", "sourceText"], "optionalFields": ["studiedOn", "courseRef", "lessonRef", "chapterRef"],
+      "inputSchema": {
+        "$ref": "#/definitions/StudyLogDraftInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "topic",
+        "sourceText"
+      ],
+      "optionalFields": [
+        "studiedOn",
+        "courseRef",
+        "lessonRef",
+        "chapterRef"
+      ],
       "entityResolution": "Verify referenced course/lesson/chapter and relationships; ambiguity leaves refs blank and asks.",
       "factProvenance": "Topic and source text are user_explicit; draft is not model-confirmed mastery or generated review.",
       "ownerIsolation": "Draft owner and references are bound to ctx.userId.",
@@ -472,17 +730,30 @@
       "preconditionsAndExpectedRevisions": "Validate text length and date; preserve user source exactly, with normalization stored separately.",
       "idempotencyAndDuplicateHandling": "Stable operation key plus source fingerprint; exact retry returns draft; different source requires edit/new revision.",
       "transactionBoundary": "Draft/action/receipt in one owner transaction; no provider call.",
-      "executionReceipt": "Receipt says `draft saved locally`, not `Study Log evaluated` or `reviews scheduled`.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "If draft row is missing after timeout, reconcile by operation key before retry.",
       "correctionOrCompensation": "User may edit/discard draft; submitted domain log remains subject to its own edit/retry rules.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "mutation.study_log.remote_submit", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A2",
+      "id": "mutation.study_log.remote_submit",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A2",
       "existingService": "src/server/studyLogs.ts#submitStudyLog; src/domain/studyLog.ts#studyLogSubmissionSchema",
       "requiredAdaptation": "Require fresh explicit per-attempt confirmation, keep source-grounded validator and fixed recall semantics, attach action receipt/reconciliation.",
-      "inputSchema": { "$ref": "#/$defs/StudyLogSubmitInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["draftRef", "confirmRemoteAnalysis"], "optionalFields": [],
+      "inputSchema": {
+        "$ref": "#/definitions/StudyLogSubmitInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "draftRef",
+        "confirmRemoteAnalysis"
+      ],
+      "optionalFields": [],
       "entityResolution": "Submitted draft ID and its previously verified refs only.",
       "factProvenance": "User source text is authoritative; generated recall must pass existing exact-source evidence validation.",
       "ownerIsolation": "Draft, log, review rows and provider budget reservation all use ctx.userId.",
@@ -491,17 +762,30 @@
       "preconditionsAndExpectedRevisions": "Draft still current; source hash matches reviewed text; budget available; no duplicate submitted log.",
       "idempotencyAndDuplicateHandling": "Reuse Study Log `clientRequestId`/fingerprint; replay returns same bundle; mismatched payload conflicts.",
       "transactionBoundary": "Claim row transaction, provider call outside, then decision/reviews transaction; action stays processing/uncertain until verified state readback.",
-      "executionReceipt": "Only report scheduled/no_sequence/needs_material from persisted service bundle; include review refs when scheduled.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "Honor five-minute processing lease and existing retry states; never claim scheduling on provider output alone.",
       "correctionOrCompensation": "Use exact Study Log retry/edit workflow; generated recalls retain +3/+7/+14/+30 semantics.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "mutation.study_log.remote_retry", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A2",
+      "id": "mutation.study_log.remote_retry",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A2",
       "existingService": "src/server/studyLogs.ts#retryStudyLog",
       "requiredAdaptation": "Bind retry to current log revision/source hash and request a new explicit consent on every retry.",
-      "inputSchema": { "$ref": "#/$defs/StudyLogRetryInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["logRef", "confirmRemoteAnalysisAgain"], "optionalFields": [],
+      "inputSchema": {
+        "$ref": "#/definitions/StudyLogRetryInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "logRef",
+        "confirmRemoteAnalysisAgain"
+      ],
+      "optionalFields": [],
       "entityResolution": "Exact owner-scoped retryable/needs_material log only.",
       "factProvenance": "Replacement source text must be explicitly supplied by user; no model rewrite silently replaces it.",
       "ownerIsolation": "Log, reviews and retries are filtered by ctx.userId.",
@@ -510,17 +794,32 @@
       "preconditionsAndExpectedRevisions": "Service state recoverable or lease stale; source hash/revision current; budget available.",
       "idempotencyAndDuplicateHandling": "Unique retry operation key and source fingerprint; exact replay returns existing bundle.",
       "transactionBoundary": "Claim/update transaction, provider outside, result transaction after validation.",
-      "executionReceipt": "Reconcile persisted log/review rows before success receipt.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "Respect processing lease; provider failure remains retryable/uncertain, never a new log.",
       "correctionOrCompensation": "Edit/retry existing log; do not duplicate or silently remove earlier review history.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "mutation.study_review.act", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A2",
+      "id": "mutation.study_review.act",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A2",
       "existingService": "src/server/studyLogs.ts#actOnStudyLogReview",
       "requiredAdaptation": "Require expected review status/due revision and action key; exact status action cannot be model-inferred.",
-      "inputSchema": { "$ref": "#/$defs/StudyReviewActionInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["reviewRef", "action"], "optionalFields": ["dueOn"],
+      "inputSchema": {
+        "$ref": "#/definitions/StudyReviewActionInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "reviewRef",
+        "action"
+      ],
+      "optionalFields": [
+        "dueOn"
+      ],
       "entityResolution": "Exact fixed review ID linked to an owner-scoped Study Log.",
       "factProvenance": "Completion/skip/snooze must be an explicit user choice; no generated proof of recall.",
       "ownerIsolation": "Review and parent log both match ctx.userId.",
@@ -529,17 +828,36 @@
       "preconditionsAndExpectedRevisions": "Review still pending; snooze date future; compare due/status revision.",
       "idempotencyAndDuplicateHandling": "Stable operation key; same action replay returns prior result; conflicting action conflicts.",
       "transactionBoundary": "Review row/event/receipt in one transaction.",
-      "executionReceipt": "ActionReceipt references review ID and persisted status.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "Stale/already-acted record returns conflict; refresh before another action.",
       "correctionOrCompensation": "New explicit state change if service supports it; otherwise manual review route.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "mutation.forge.record_error", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A2",
+      "id": "mutation.forge.record_error",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A2",
       "existingService": "src/server/forge.ts#logError",
       "requiredAdaptation": "Require request key, owner-check test/chapter links and persist receipt in same transaction as error/card/event.",
-      "inputSchema": { "$ref": "#/$defs/ErrorRecordInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["cause", "takeaway", "gameDay"], "optionalFields": ["subjectRef", "chapterRef", "testRef", "sourceRefText"],
+      "inputSchema": {
+        "$ref": "#/definitions/ErrorRecordInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "cause",
+        "takeaway",
+        "gameDay"
+      ],
+      "optionalFields": [
+        "subjectRef",
+        "chapterRef",
+        "testRef",
+        "sourceRefText"
+      ],
       "entityResolution": "Exact test/chapter relationship required when supplied; ambiguous chapter asks.",
       "factProvenance": "Concrete error/cause/takeaway must be user-confirmed; weakness alone is not an error record.",
       "ownerIsolation": "Error, test, chapter, card and event owner verified as ctx.userId.",
@@ -548,17 +866,30 @@
       "preconditionsAndExpectedRevisions": "Validate cause enum, takeaway length, date edit policy and duplicate error candidates.",
       "idempotencyAndDuplicateHandling": "Server key plus exact normalized input; same-key conflict if source differs.",
       "transactionBoundary": "Error row, review card, event/projection, operation key and receipt in one user transaction.",
-      "executionReceipt": "ActionReceipt references error and generated card IDs; card creation is real only after commit.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "After uncertain response, locate error by operation key before creating another card.",
       "correctionOrCompensation": "Exact error correction through Forge/manual service; no generic event deletion.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "mutation.course.lesson_status", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A2",
+      "id": "mutation.course.lesson_status",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A2",
       "existingService": "src/server/courses.ts#setLessonStatus",
       "requiredAdaptation": "Require idempotency key and current-status revision; fix owner/visibility predicate for course and lesson.",
-      "inputSchema": { "$ref": "#/$defs/LessonStatusInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["lessonRef", "status"], "optionalFields": [],
+      "inputSchema": {
+        "$ref": "#/definitions/LessonStatusInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "lessonRef",
+        "status"
+      ],
+      "optionalFields": [],
       "entityResolution": "Exact lesson ID and verified course relationship; one candidate required.",
       "factProvenance": "User explicitly states lesson status; focus time alone never marks complete.",
       "ownerIsolation": "Check lesson's course is globally visible or owned by ctx.userId; update predicate includes verified scope.",
@@ -567,17 +898,32 @@
       "preconditionsAndExpectedRevisions": "Status still equals expected current status; lesson/course relationship unchanged.",
       "idempotencyAndDuplicateHandling": "Server request key; same request returns receipt, different target/status conflicts.",
       "transactionBoundary": "Lesson status/event/operation/receipt commit together.",
-      "executionReceipt": "ActionReceipt references lesson and lesson.status_changed event.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "Owner mismatch returns not_found; stale status asks for refresh.",
       "correctionOrCompensation": "Explicit approved status correction with prior/current status; no delete.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "mutation.checkin.patch", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A2",
+      "id": "mutation.checkin.patch",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A2",
       "existingService": "src/server/checkins.ts#saveCheckin",
       "requiredAdaptation": "Add field-level merge command; current service writes absent inputs as null and lacks request id/revision.",
-      "inputSchema": { "$ref": "#/$defs/CheckinPatchInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["gameDay", "at least one field"], "optionalFields": ["answered energy/class/blocker/escape/time/note fields"],
+      "inputSchema": {
+        "$ref": "#/definitions/CheckinPatchInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "gameDay",
+        "at least one field"
+      ],
+      "optionalFields": [
+        "answered energy/class/blocker/escape/time/note fields"
+      ],
       "entityResolution": "Exact owner Game Day check-in; no cross-day field merge.",
       "factProvenance": "Each changed field maps to explicit answer/evidence; skipped/declined is not null/zero/false.",
       "ownerIsolation": "ctx.userId plus exact day unique key.",
@@ -586,17 +932,35 @@
       "preconditionsAndExpectedRevisions": "Within existing 24-hour edit window unless manual workflow; compare updatedAt.",
       "idempotencyAndDuplicateHandling": "Server operation key and field patch hash; same patch returns prior receipt.",
       "transactionBoundary": "Read current row, merge only specified fields, append event and receipt under one lock.",
-      "executionReceipt": "ActionReceipt includes only fields changed and exact check-in ID.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "Stale/locked conflict causes refresh/manual fallback; never replace the whole row after conflict.",
       "correctionOrCompensation": "New exact field patch; keep user edits and independent nightly review.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "mutation.nightly_review.patch", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A2",
+      "id": "mutation.nightly_review.patch",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A2",
       "existingService": "src/server/reviews.ts#saveNightly",
       "requiredAdaptation": "Merge only supplied fields under transaction; prevent silent checklist KV replacement.",
-      "inputSchema": { "$ref": "#/$defs/NightlyPatchInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["gameDay", "at least one field"], "optionalFields": ["spark", "envDone", "checklist", "seconds"],
+      "inputSchema": {
+        "$ref": "#/definitions/NightlyPatchInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "gameDay",
+        "at least one field"
+      ],
+      "optionalFields": [
+        "spark",
+        "envDone",
+        "checklist",
+        "seconds"
+      ],
       "entityResolution": "Exact owner/nightly record by Game Day, separate from check-in.",
       "factProvenance": "Only explicit answered reflection/checklist fields; no inferred completion or day-close.",
       "ownerIsolation": "ctx.userId and unique `(user_id,kind,date)` record.",
@@ -605,17 +969,31 @@
       "preconditionsAndExpectedRevisions": "Compare nightly row updatedAt and checklist version; preserve unanswered fields.",
       "idempotencyAndDuplicateHandling": "Server operation key plus canonical patch hash.",
       "transactionBoundary": "Nightly JSON merge, scoped checklist update, event, receipt in one transaction.",
-      "executionReceipt": "ActionReceipt references nightly review; never reports day closed or reward settled.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "Stale revision prompts refresh; no full-object overwrite.",
       "correctionOrCompensation": "New explicit patch; check-in remains independent.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "mutation.sleep.log", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A2",
+      "id": "mutation.sleep.log",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A2",
       "existingService": "src/server/rest.ts#logSleep",
       "requiredAdaptation": "Add operation key, expected existing date revision and create-vs-replace behavior; avoid implicit upsert overwrite.",
-      "inputSchema": { "$ref": "#/$defs/SleepLogInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["date", "bed", "wake"], "optionalFields": [],
+      "inputSchema": {
+        "$ref": "#/definitions/SleepLogInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "date",
+        "bed",
+        "wake"
+      ],
+      "optionalFields": [],
       "entityResolution": "Exact date in owner timezone; existing sleep row is a replacement target, not a new log.",
       "factProvenance": "Bed/wake/date are explicit; duration is domain-derived and shown as calculated.",
       "ownerIsolation": "sleep_logs.userId = ctx.userId.",
@@ -624,17 +1002,34 @@
       "preconditionsAndExpectedRevisions": "Validate local time/date and sleep duration; inspect existing row and program rules.",
       "idempotencyAndDuplicateHandling": "Operation key; repeat same date+payload replays; changed date payload is a revision/correction.",
       "transactionBoundary": "Sleep row, sleep.logged event, operation and receipt commit together.",
-      "executionReceipt": "ActionReceipt references date row and derived minutes, without claiming improved sleep quality.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "Unknown commit checks operation key/current row before retry.",
       "correctionOrCompensation": "R2 exact replacement requiring approval; manual sleep form remains available.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "mutation.habit.log", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A2",
+      "id": "mutation.habit.log",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A2",
       "existingService": "src/server/habits.ts#logHabit",
       "requiredAdaptation": "Make log write idempotent and compare current day-row revision before replacement; preserve existing XP projection semantics.",
-      "inputSchema": { "$ref": "#/$defs/HabitLogInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["habitRef", "date", "tier"], "optionalFields": ["value", "note"],
+      "inputSchema": {
+        "$ref": "#/definitions/HabitLogInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "habitRef",
+        "date",
+        "tier"
+      ],
+      "optionalFields": [
+        "value",
+        "note"
+      ],
       "entityResolution": "Exact active/eligible owner habit ID; no matching by title alone.",
       "factProvenance": "Completed tier/value is explicit user report; no automatic habit credit.",
       "ownerIsolation": "Habit and log rows must match ctx.userId and habitRef relationship.",
@@ -643,17 +1038,32 @@
       "preconditionsAndExpectedRevisions": "Habit status and date not locked; inspect existing log and preserve prior value until approved correction.",
       "idempotencyAndDuplicateHandling": "Server operation key plus `(habitId,date,tier,value)` hash; one `habit.logged` event per action key.",
       "transactionBoundary": "Habit log, event/projection, operation and receipt in one transaction.",
-      "executionReceipt": "ActionReceipt identifies tier and resulting event; no model-computed XP.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "Check event key before replay to prevent repeated projected rewards.",
       "correctionOrCompensation": "Exact approved day-row replacement/clear using a new action; show ledger effect before apply.",
       "initialAvailabilityMilestone": "A2"
     },
     {
-      "id": "mutation.capacity.exception", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A4",
+      "id": "mutation.capacity.exception",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A4",
       "existingService": "src/server/plan.ts#saveWindows,getExceptions",
       "requiredAdaptation": "Add date-scoped merge, idempotency and KV revision check; never pass whole replacement arrays from model.",
-      "inputSchema": { "$ref": "#/$defs/CapacityExceptionInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["date", "minutes"], "optionalFields": ["reason"],
+      "inputSchema": {
+        "$ref": "#/definitions/CapacityExceptionInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "date",
+        "minutes"
+      ],
+      "optionalFields": [
+        "reason"
+      ],
       "entityResolution": "Exact date and existing exception row; zero minutes must be explicit.",
       "factProvenance": "Availability and reason are user_explicit; inferred weekly patterns are suggestions only.",
       "ownerIsolation": "Capacity KV key and all plan inputs belong to ctx.userId.",
@@ -662,17 +1072,31 @@
       "preconditionsAndExpectedRevisions": "Expected capacity KV revision; preserve all other dates/windows and protected rest/core rules.",
       "idempotencyAndDuplicateHandling": "Server operation key plus date/reason/minutes hash.",
       "transactionBoundary": "Merge one exception, event, operation, and receipt atomically.",
-      "executionReceipt": "ActionReceipt includes exact date/minutes and new capacity revision.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "Revision conflict returns stale; regenerate preview before approval.",
       "correctionOrCompensation": "New approved exception update; never overwrite all capacity settings.",
       "initialAvailabilityMilestone": "A4"
     },
     {
-      "id": "mutation.plan.apply_diff", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A4",
+      "id": "mutation.plan.apply_diff",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A4",
       "existingService": "src/server/plan.ts#moveItem,generatePlan; src/domain/planner.ts",
       "requiredAdaptation": "Implement typed applyDiff with exact plan hash/revision; do not call generatePlan or triage during an Agent write.",
-      "inputSchema": { "$ref": "#/$defs/PlanDiffInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["fromPlanRevision", "moves", "reason"], "optionalFields": [],
+      "inputSchema": {
+        "$ref": "#/definitions/PlanDiffInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "fromPlanRevision",
+        "moves",
+        "reason"
+      ],
+      "optionalFields": [],
       "entityResolution": "Every plan item and destination week is reloaded by owner; protected constraints are server-computed.",
       "factProvenance": "Request/reason explicit; computed capacity/prerequisites verified; proposed schedule remains a suggestion until approved.",
       "ownerIsolation": "Plan rows, capacity, course dependencies and events all scoped to ctx.userId.",
@@ -681,17 +1105,31 @@
       "preconditionsAndExpectedRevisions": "Compare exact approved revision; rerun capacity/prerequisite/Final Ascent/Rest Day rules inside transaction.",
       "idempotencyAndDuplicateHandling": "One operation key per approved diff; same diff replay returns receipt; edited diff requires fresh approval.",
       "transactionBoundary": "All plan changes, event(s), operation and receipt atomic; no provider call in transaction.",
-      "executionReceipt": "ActionReceipt lists each changed item and before/after week only after commit.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "All-or-nothing transaction; stale/invalid diff makes no changes and requires new preview.",
       "correctionOrCompensation": "New approved reverse/forward diff; no generic reset or undo.",
       "initialAvailabilityMilestone": "A4"
     },
     {
-      "id": "mutation.focus.transition", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "later_explicit_ratification",
+      "id": "mutation.focus.transition",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "later_explicit_ratification",
       "existingService": "src/server/focus.ts#pauseFocus,resumeFocus,stopFocus,discardFocus",
       "requiredAdaptation": "No background timer control. Any later enablement requires explicit direct user intent, exact session/status, approval policy and API/widget regression.",
-      "inputSchema": { "$ref": "#/$defs/FocusTransitionInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["sessionRef", "transition", "expectedStatus"], "optionalFields": [],
+      "inputSchema": {
+        "$ref": "#/definitions/FocusTransitionInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "sessionRef",
+        "transition",
+        "expectedStatus"
+      ],
+      "optionalFields": [],
       "entityResolution": "Exact open session owned by ctx.userId, not a model-selected arbitrary session.",
       "factProvenance": "Transition request must be explicit in current user message; no inference from silence or elapsed time.",
       "ownerIsolation": "Session owner and one-open-session uniqueness are rechecked in transaction.",
@@ -700,17 +1138,31 @@
       "preconditionsAndExpectedRevisions": "Expected ID/status/updatedAt must match; widget or manual concurrent transition makes action stale.",
       "idempotencyAndDuplicateHandling": "Operation key plus expected transition; replay returns same receipt; conflicting transition rejects.",
       "transactionBoundary": "Session transition/event/projection/receipt in one user transaction.",
-      "executionReceipt": "ActionReceipt includes persisted post-transition state.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "Read session after timeout; do not repeat transition blindly.",
       "correctionOrCompensation": "Resume only with new explicit request; discarded time is not reconstructed automatically.",
       "initialAvailabilityMilestone": "No A1/A2 availability; owner decision required"
     },
     {
-      "id": "mutation.question.answer", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A3",
+      "id": "mutation.question.answer",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A3",
       "existingService": "No durable question engine exists; field-specific domain patch tools are authoritative.",
       "requiredAdaptation": "Bind answer to an open question/field, persist answer provenance, then call only that field's allowlisted domain adapter.",
-      "inputSchema": { "$ref": "#/$defs/QuestionAnswerInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["questionRef", "answer", "targetField"], "optionalFields": [],
+      "inputSchema": {
+        "$ref": "#/definitions/QuestionAnswerInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "questionRef",
+        "answer",
+        "targetField"
+      ],
+      "optionalFields": [],
       "entityResolution": "Question owner/status/target field must match; answer cannot change the field type or target.",
       "factProvenance": "Answer is user_explicit; parser may mark missing/declined, never fill blank from confidence.",
       "ownerIsolation": "Question and target domain row belong to ctx.userId.",
@@ -719,17 +1171,30 @@
       "preconditionsAndExpectedRevisions": "Question is open, not expired/snoozed, target field still missing and domain edit window valid.",
       "idempotencyAndDuplicateHandling": "Question ID plus answer fingerprint; identical answer replays; changed answer is correction action.",
       "transactionBoundary": "Question transition, source message link, domain patch, operation/receipt/outbox in one transaction when possible.",
-      "executionReceipt": "Receipt reports which field was saved; question resolution itself is not a day-close.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "On stale target, preserve answer as draft and ask user to refresh; no silent drop.",
       "correctionOrCompensation": "New explicit answer patch; history retains prior provenance.",
       "initialAvailabilityMilestone": "A3"
     },
     {
-      "id": "mutation.question.snooze", "schemaVersion": 1, "class": "mutation", "caller": "execution_engine_only", "availability": "A3",
+      "id": "mutation.question.snooze",
+      "schemaVersion": 1,
+      "class": "mutation",
+      "caller": "execution_engine_only",
+      "availability": "A3",
       "existingService": "No durable question engine exists.",
       "requiredAdaptation": "Add durable question state, snooze-until and semantic dedupe; enforce quiet hours and caps in job dispatcher.",
-      "inputSchema": { "$ref": "#/$defs/QuestionSnoozeInput" }, "outputSchema": { "$ref": "#/$defs/ActionReceipt" },
-      "requiredFields": ["questionRef", "until"], "optionalFields": [],
+      "inputSchema": {
+        "$ref": "#/definitions/QuestionSnoozeInput"
+      },
+      "outputSchema": {
+        "$ref": "#/definitions/ActionExecutionResultV1"
+      },
+      "requiredFields": [
+        "questionRef",
+        "until"
+      ],
+      "optionalFields": [],
       "entityResolution": "Question must belong to owner and remain open/snoozable.",
       "factProvenance": "Snooze time is a user-selected preference, not evidence that the underlying field is known.",
       "ownerIsolation": "Question, job and outbox row share ctx.userId.",
@@ -738,10 +1203,3952 @@
       "preconditionsAndExpectedRevisions": "Until is future and outside quiet period after timezone resolution; expiry remains bounded.",
       "idempotencyAndDuplicateHandling": "Unique question/dedupe key and snooze operation key; exact retry is harmless.",
       "transactionBoundary": "Question update and scheduled job/outbox write in one transaction.",
-      "executionReceipt": "ActionReceipt says snoozed until exact local time; not delivered until dispatcher confirms.",
+      "executionReceipt": "Returns ActionExecutionResultV1. A committed result uses a server-created CommittedActionReceiptV1 from the authoritative domain outcome.",
       "failureAndReconciliation": "Missed schedule falls back to next visit; do not promise exact delivery.",
       "correctionOrCompensation": "User may unsnooze/opt out through settings; revoked grant cancels pending job.",
       "initialAvailabilityMilestone": "A3"
     }
-  ]
+  ],
+  "semanticConstraints": [
+    "GameDay is the account's rollover day, not the local calendar date. Manual focus requires a valid explicit local start plus duration, or a user-verified start/end interval. Resolve the local calendar date using account timezone and rollover; reject DST gaps and ask for an offset/clarification for repeated local times. Verify the computed instant maps to the proposed GameDay.",
+    "Current manualFocus accepts day/start/minutes and stores day as gameDay without deriving the rollover mapping. Until an adapter can persist GameDay separately from the local calendar date/instant, block any case where those values differ; do not silently relabel the date.",
+    "Manual focus minutes are 1–600. Re-read active/recent sessions and reject temporal overlap or an unresolved semantic duplicate before creating a record.",
+    "Test correct/wrong/blank counts are nonnegative integers with total 1–1,000; correct+wrong+blank must match an explicitly reported total. choices is 2–10 and affects netPct. Never apply the service defaults blank=0 or choices=4 when those facts are unknown; verify the source setting or ask.",
+    "Every typed reference must use the entity kind required by its field and resolve to an owner-visible/current domain record. Model-proposed IDs are candidates, not authority.",
+    "Patch inputs must contain at least one explicitly supplied patch field. Omitted fields are unchanged; null is explicit only where the domain schema allows it. Empty patch arrays are rejected unless clearing is an explicitly ratified operation.",
+    "Evidence quotes for model-extracted user facts must be exact substrings of the current user message. The server verifies each quote and attaches user_explicit provenance; it alone labels local reads domain_verified. Missing/declined facts never become numeric defaults.",
+    "Owner IDs, policy risk, permission/approval evidence, operation keys, authoritative revisions and execution receipts are server-only fields and forbidden in AgentPlanV1.",
+    "A focus proposal needs an explicit local start time or a server-verified interval. Duration never supplies a missing start time. The server independently resolves IANA timezone, rollover hour, DST gap/fold offset and overlap; gameDay is the local rollover day and localStartDate/localEndDate are calendar dates. The present manualFocus domain path stores localDate as gameDay, so block any differing resolved Game Day until an adapter can persist both values correctly.",
+    "A test write requires explicit correct, wrong, blank and choices values. Never default an unknown score-affecting field. When a user reported a total, the server verifies correct + wrong + blank equals that total before dispatch.",
+    "Entity references are discriminated by entityType; the server resolves each reference under the authenticated owner, checks tool-target compatibility and captures revisions. Proposal provenance and evidence quotes are untrusted until checked against the user message or server reads.",
+    "AgentPlanV1 is untrusted. ValidatedExecutionCommandV1 is server-only and binds owner, canonical action hash, operation key, typed targets, revisions and authorization. CommittedActionReceiptV1 is server-only and can be created only from authoritative domain commit or positive reconciliation.",
+    "A1.3 permits only mutation.focus.manual_log, mutation.tests.log and mutation.personal_task.create. Personal-task update and consequential correction adapters remain deferred; correction uses the existing manual workflow."
+  ],
+  "definitions": {
+    "GameDay": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "minLength": 10,
+      "maxLength": 10
+    },
+    "EntityRef": {
+      "oneOf": [
+        {
+          "$ref": "#/definitions/SubjectRef"
+        },
+        {
+          "$ref": "#/definitions/ChapterRef"
+        },
+        {
+          "$ref": "#/definitions/CourseRef"
+        },
+        {
+          "$ref": "#/definitions/LessonRef"
+        },
+        {
+          "$ref": "#/definitions/TestSourceRef"
+        },
+        {
+          "$ref": "#/definitions/TestLogRef"
+        },
+        {
+          "$ref": "#/definitions/PersonalTaskRef"
+        },
+        {
+          "$ref": "#/definitions/FocusSessionRef"
+        },
+        {
+          "$ref": "#/definitions/StudyLogRef"
+        },
+        {
+          "$ref": "#/definitions/StudyReviewRef"
+        },
+        {
+          "$ref": "#/definitions/ForgeCardRef"
+        },
+        {
+          "$ref": "#/definitions/HabitRef"
+        },
+        {
+          "$ref": "#/definitions/PlanItemRef"
+        },
+        {
+          "$ref": "#/definitions/AgentQuestionRef"
+        },
+        {
+          "$ref": "#/definitions/AgentActionRef"
+        },
+        {
+          "$ref": "#/definitions/AgentPermissionRef"
+        },
+        {
+          "$ref": "#/definitions/AgentApprovalRef"
+        }
+      ]
+    },
+    "Fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "value": {},
+        "origin": {
+          "enum": [
+            "user_explicit",
+            "domain_verified",
+            "inferred",
+            "missing",
+            "declined",
+            "not_applicable"
+          ]
+        },
+        "messageRef": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80
+        },
+        "evidenceStart": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "evidenceEnd": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "recordRef": {
+          "$ref": "#/definitions/EntityRef"
+        }
+      },
+      "required": [
+        "field",
+        "value",
+        "origin"
+      ]
+    },
+    "Candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entity": {
+          "$ref": "#/definitions/EntityRef"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "context": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "matchBasis": {
+          "enum": [
+            "exact_id",
+            "exact_name",
+            "alias",
+            "normalized_name",
+            "recent_context"
+          ]
+        }
+      },
+      "required": [
+        "entity",
+        "displayName",
+        "matchBasis"
+      ]
+    },
+    "EmptyInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "TodayContextInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "include": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "recommendation",
+              "focus_state",
+              "due_reviews",
+              "core_progress",
+              "reflection_status",
+              "open_task_counts"
+            ]
+          },
+          "maxItems": 6
+        }
+      }
+    },
+    "CatalogSearchInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "enum": [
+            "subject",
+            "chapter",
+            "course",
+            "lesson",
+            "test_source"
+          ]
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "subjectRef": {
+          "$ref": "#/definitions/SubjectRef"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        }
+      },
+      "required": [
+        "entityType",
+        "query"
+      ]
+    },
+    "GameDayReadInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        }
+      },
+      "required": [
+        "gameDay"
+      ]
+    },
+    "FocusReadInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fromDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "toDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "includeActive": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "fromDay",
+        "toDay"
+      ]
+    },
+    "TaskReadInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "open",
+            "done",
+            "all"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      }
+    },
+    "StudyLogReadInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 120
+        },
+        "dueOn": {
+          "$ref": "#/definitions/GameDay"
+        }
+      }
+    },
+    "ForgeReadInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dueOn": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      },
+      "required": [
+        "dueOn"
+      ]
+    },
+    "ReflectionReadInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "energyMorning",
+              "energyNoon",
+              "energyNight",
+              "classAttended",
+              "blocker",
+              "escapeMinutes",
+              "spark",
+              "envDone"
+            ]
+          },
+          "maxItems": 8
+        }
+      },
+      "required": [
+        "gameDay"
+      ]
+    },
+    "SleepHabitReadInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fromDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "toDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "habitRef": {
+          "$ref": "#/definitions/HabitRef"
+        }
+      },
+      "required": [
+        "fromDay",
+        "toDay"
+      ]
+    },
+    "CapacityReadInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fromDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "toDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "includePlan": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "fromDay",
+        "toDay"
+      ]
+    },
+    "FocusLogInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "localDate": {
+          "$ref": "#/definitions/LocalDateV1"
+        },
+        "localStart": {
+          "$ref": "#/definitions/LocalTimeV1"
+        },
+        "minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600
+        },
+        "kind": {
+          "enum": [
+            "video",
+            "tests",
+            "review",
+            "analysis",
+            "forge",
+            "other"
+          ],
+          "default": "other"
+        },
+        "subjectRef": {
+          "$ref": "#/definitions/SubjectRef"
+        },
+        "chapterRef": {
+          "$ref": "#/definitions/ChapterRef"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "gameDay",
+        "localDate",
+        "localStart",
+        "minutes"
+      ]
+    },
+    "TestLogInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "subjectRef": {
+          "$ref": "#/definitions/SubjectRef"
+        },
+        "chapterRef": {
+          "$ref": "#/definitions/ChapterRef"
+        },
+        "sourceRef": {
+          "$ref": "#/definitions/TestSourceRef"
+        },
+        "correct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "wrong": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "blank": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "choices": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 10
+        },
+        "seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400
+        },
+        "interleaved": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "gameDay",
+        "correct",
+        "wrong",
+        "blank",
+        "choices"
+      ]
+    },
+    "TaskCreateInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "title"
+      ]
+    },
+    "TaskUpdateInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "taskRef": {
+          "$ref": "#/definitions/PersonalTaskRef"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "status": {
+          "enum": [
+            "open",
+            "done"
+          ]
+        }
+      },
+      "required": [
+        "taskRef"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "title"
+          ]
+        },
+        {
+          "required": [
+            "status"
+          ]
+        }
+      ]
+    },
+    "StudyLogDraftInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "topic": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "sourceText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "studiedOn": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "courseRef": {
+          "$ref": "#/definitions/CourseRef"
+        },
+        "lessonRef": {
+          "$ref": "#/definitions/LessonRef"
+        },
+        "chapterRef": {
+          "$ref": "#/definitions/ChapterRef"
+        }
+      },
+      "required": [
+        "topic",
+        "sourceText"
+      ]
+    },
+    "StudyLogSubmitInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "draftRef": {
+          "$ref": "#/definitions/StudyLogRef"
+        },
+        "confirmRemoteAnalysis": {
+          "const": true
+        }
+      },
+      "required": [
+        "draftRef",
+        "confirmRemoteAnalysis"
+      ]
+    },
+    "StudyLogRetryInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "logRef": {
+          "$ref": "#/definitions/StudyLogRef"
+        },
+        "confirmRemoteAnalysisAgain": {
+          "const": true
+        }
+      },
+      "required": [
+        "logRef",
+        "confirmRemoteAnalysisAgain"
+      ]
+    },
+    "StudyReviewActionInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reviewRef": {
+          "$ref": "#/definitions/StudyReviewRef"
+        },
+        "action": {
+          "enum": [
+            "complete",
+            "snooze",
+            "skip",
+            "cancel"
+          ]
+        },
+        "dueOn": {
+          "$ref": "#/definitions/GameDay"
+        }
+      },
+      "required": [
+        "reviewRef",
+        "action"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "action"
+          ],
+          "not": {
+            "properties": {
+              "action": {
+                "const": "snooze"
+              }
+            }
+          }
+        },
+        {
+          "required": [
+            "action",
+            "dueOn"
+          ],
+          "properties": {
+            "action": {
+              "const": "snooze"
+            }
+          }
+        }
+      ]
+    },
+    "ErrorRecordInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subjectRef": {
+          "$ref": "#/definitions/SubjectRef"
+        },
+        "chapterRef": {
+          "$ref": "#/definitions/ChapterRef"
+        },
+        "testRef": {
+          "$ref": "#/definitions/TestLogRef"
+        },
+        "cause": {
+          "enum": [
+            "concept",
+            "calc",
+            "time",
+            "unread",
+            "forgot",
+            "careless"
+          ]
+        },
+        "takeaway": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 500
+        },
+        "sourceRefText": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        }
+      },
+      "required": [
+        "cause",
+        "takeaway",
+        "gameDay"
+      ]
+    },
+    "LessonStatusInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lessonRef": {
+          "$ref": "#/definitions/LessonRef"
+        },
+        "status": {
+          "enum": [
+            "todo",
+            "watching",
+            "done"
+          ]
+        }
+      },
+      "required": [
+        "lessonRef",
+        "status"
+      ]
+    },
+    "CheckinPatchInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "energyMorning": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 5
+        },
+        "energyNoon": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 5
+        },
+        "energyNight": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 5
+        },
+        "blocker": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 300
+        },
+        "escapeMinutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1440
+        },
+        "escapeKind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80
+        },
+        "classAttended": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "wakeAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        },
+        "bedAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1000
+        }
+      },
+      "required": [
+        "gameDay"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "energyMorning"
+          ]
+        },
+        {
+          "required": [
+            "energyNoon"
+          ]
+        },
+        {
+          "required": [
+            "energyNight"
+          ]
+        },
+        {
+          "required": [
+            "blocker"
+          ]
+        },
+        {
+          "required": [
+            "escapeMinutes"
+          ]
+        },
+        {
+          "required": [
+            "escapeKind"
+          ]
+        },
+        {
+          "required": [
+            "classAttended"
+          ]
+        },
+        {
+          "required": [
+            "wakeAt"
+          ]
+        },
+        {
+          "required": [
+            "bedAt"
+          ]
+        },
+        {
+          "required": [
+            "note"
+          ]
+        }
+      ]
+    },
+    "NightlyPatchInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "spark": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "envDone": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "maxItems": 30,
+          "minItems": 1
+        },
+        "checklist": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "maxItems": 30,
+          "minItems": 1
+        },
+        "seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600
+        }
+      },
+      "required": [
+        "gameDay"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "spark"
+          ]
+        },
+        {
+          "required": [
+            "envDone"
+          ]
+        },
+        {
+          "required": [
+            "checklist"
+          ]
+        },
+        {
+          "required": [
+            "seconds"
+          ]
+        }
+      ]
+    },
+    "SleepLogInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "bed": {
+          "$ref": "#/definitions/LocalTimeV1"
+        },
+        "wake": {
+          "$ref": "#/definitions/LocalTimeV1"
+        }
+      },
+      "required": [
+        "date",
+        "bed",
+        "wake"
+      ]
+    },
+    "HabitLogInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "habitRef": {
+          "$ref": "#/definitions/HabitRef"
+        },
+        "date": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "tier": {
+          "enum": [
+            "seed",
+            "standard",
+            "stretch"
+          ]
+        },
+        "value": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "habitRef",
+        "date",
+        "tier"
+      ]
+    },
+    "CapacityExceptionInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1440
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "date",
+        "minutes"
+      ]
+    },
+    "PlanDiffInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fromPlanRevision": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "moves": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "itemRef": {
+                "$ref": "#/definitions/PlanItemRef"
+              },
+              "toWeek": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 52
+              }
+            },
+            "required": [
+              "itemRef",
+              "toWeek"
+            ]
+          },
+          "maxItems": 20,
+          "minItems": 1
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 300,
+          "minLength": 1
+        }
+      },
+      "required": [
+        "fromPlanRevision",
+        "moves",
+        "reason"
+      ]
+    },
+    "FocusTransitionInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionRef": {
+          "$ref": "#/definitions/FocusSessionRef"
+        },
+        "transition": {
+          "enum": [
+            "pause",
+            "resume",
+            "stop",
+            "discard"
+          ]
+        },
+        "expectedStatus": {
+          "enum": [
+            "running",
+            "paused"
+          ]
+        }
+      },
+      "required": [
+        "sessionRef",
+        "transition",
+        "expectedStatus"
+      ],
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sessionRef": {
+              "$ref": "#/definitions/FocusSessionRef"
+            },
+            "transition": {
+              "const": "pause"
+            },
+            "expectedStatus": {
+              "const": "running"
+            }
+          },
+          "required": [
+            "sessionRef",
+            "transition",
+            "expectedStatus"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sessionRef": {
+              "$ref": "#/definitions/FocusSessionRef"
+            },
+            "transition": {
+              "const": "resume"
+            },
+            "expectedStatus": {
+              "const": "paused"
+            }
+          },
+          "required": [
+            "sessionRef",
+            "transition",
+            "expectedStatus"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sessionRef": {
+              "$ref": "#/definitions/FocusSessionRef"
+            },
+            "transition": {
+              "enum": [
+                "stop",
+                "discard"
+              ]
+            },
+            "expectedStatus": {
+              "enum": [
+                "running",
+                "paused"
+              ]
+            }
+          },
+          "required": [
+            "sessionRef",
+            "transition",
+            "expectedStatus"
+          ]
+        }
+      ]
+    },
+    "QuestionAnswerInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "questionRef": {
+          "$ref": "#/definitions/AgentQuestionRef"
+        },
+        "answer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "targetField": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-z][A-Za-z0-9_.]{0,79}$"
+        }
+      },
+      "required": [
+        "questionRef",
+        "answer",
+        "targetField"
+      ]
+    },
+    "QuestionSnoozeInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "questionRef": {
+          "$ref": "#/definitions/AgentQuestionRef"
+        },
+        "until": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        }
+      },
+      "required": [
+        "questionRef",
+        "until"
+      ]
+    },
+    "ResolvedEntityRefV1": {
+      "oneOf": [
+        {
+          "$ref": "#/definitions/ResolvedSubjectRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedChapterRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedCourseRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedLessonRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedTestSourceRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedTestLogRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedPersonalTaskRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedFocusSessionRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedStudyLogRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedStudyReviewRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedForgeCardRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedHabitRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedPlanItemRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedAgentQuestionRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedAgentActionRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedAgentPermissionRef"
+        },
+        {
+          "$ref": "#/definitions/ResolvedAgentApprovalRef"
+        }
+      ]
+    },
+    "SubjectRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "subject"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "ChapterRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "chapter"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "CourseRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "course"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "LessonRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "lesson"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "TestSourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "test_source"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "TestLogRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "test_log"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "PersonalTaskRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "personal_task"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "FocusSessionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "focus_session"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "StudyLogRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "study_log"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "StudyReviewRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "study_review"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "ForgeCardRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "forge_card"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "HabitRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "habit"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "PlanItemRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "plan_item"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "AgentQuestionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "agent_question"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "AgentActionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "agent_action"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "LocalTimeV1": {
+      "type": "string",
+      "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+      "minLength": 5,
+      "maxLength": 5
+    },
+    "LocalDateV1": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "minLength": 10,
+      "maxLength": 10
+    },
+    "UtcDateTimeV1": {
+      "type": "string",
+      "format": "date-time",
+      "minLength": 20,
+      "maxLength": 35,
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,9})?Z$"
+    },
+    "ProposalEvidenceV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "quote": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        }
+      },
+      "required": [
+        "field",
+        "quote"
+      ]
+    },
+    "ProposedFactV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "value": {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        },
+        "evidenceQuote": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        }
+      },
+      "required": [
+        "field",
+        "value",
+        "evidenceQuote"
+      ]
+    },
+    "RevisionBindingV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "$ref": "#/definitions/ResolvedEntityRefV1"
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "target",
+        "revision"
+      ]
+    },
+    "ServerAuthorizationEvidenceV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "decisionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "permissionRef": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AgentPermissionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approvalRef": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AgentApprovalRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decisionSource": {
+          "enum": [
+            "managed_grant",
+            "user_confirmation"
+          ]
+        },
+        "policyVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "decidedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "expiresAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        }
+      },
+      "required": [
+        "decisionId",
+        "permissionRef",
+        "approvalRef",
+        "decisionSource",
+        "policyVersion",
+        "decidedAt",
+        "expiresAt"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "decisionSource": {
+                "const": "managed_grant"
+              }
+            },
+            "required": [
+              "decisionSource"
+            ]
+          },
+          "then": {
+            "properties": {
+              "permissionRef": {
+                "$ref": "#/definitions/AgentPermissionRef"
+              },
+              "approvalRef": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "permissionRef",
+              "approvalRef"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "decisionSource": {
+                "const": "user_confirmation"
+              }
+            },
+            "required": [
+              "decisionSource"
+            ]
+          },
+          "then": {
+            "properties": {
+              "approvalRef": {
+                "$ref": "#/definitions/AgentApprovalRef"
+              }
+            },
+            "required": [
+              "approvalRef"
+            ]
+          }
+        }
+      ]
+    },
+    "FocusLogProposalInputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "localDate": {
+          "$ref": "#/definitions/LocalDateV1"
+        },
+        "localStart": {
+          "$ref": "#/definitions/LocalTimeV1"
+        },
+        "localEnd": {
+          "$ref": "#/definitions/LocalTimeV1"
+        },
+        "minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600
+        },
+        "kind": {
+          "enum": [
+            "video",
+            "tests",
+            "review",
+            "analysis",
+            "forge",
+            "other"
+          ]
+        },
+        "subjectRef": {
+          "$ref": "#/definitions/SubjectRef"
+        },
+        "chapterRef": {
+          "$ref": "#/definitions/ChapterRef"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "localEndDate": {
+          "$ref": "#/definitions/LocalDateV1"
+        }
+      }
+    },
+    "TestLogProposalInputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "reportedTotal": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "correct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "wrong": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "blank": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "choices": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 10
+        },
+        "subjectRef": {
+          "$ref": "#/definitions/SubjectRef"
+        },
+        "chapterRef": {
+          "$ref": "#/definitions/ChapterRef"
+        },
+        "sourceRef": {
+          "$ref": "#/definitions/TestSourceRef"
+        },
+        "seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400
+        },
+        "interleaved": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    },
+    "PersonalTaskCreateProposalInputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "title"
+      ]
+    },
+    "AgentActionProposalV1": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "actionType": {
+              "const": "mutation.focus.manual_log"
+            },
+            "fields": {
+              "$ref": "#/definitions/FocusLogProposalInputV1"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ProposalEvidenceV1"
+              },
+              "maxItems": 12
+            },
+            "missingRequiredFields": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "maxItems": 12
+            }
+          },
+          "required": [
+            "actionType",
+            "fields",
+            "evidence",
+            "missingRequiredFields"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "actionType": {
+              "const": "mutation.tests.log"
+            },
+            "fields": {
+              "$ref": "#/definitions/TestLogProposalInputV1"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ProposalEvidenceV1"
+              },
+              "maxItems": 12
+            },
+            "missingRequiredFields": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "maxItems": 12
+            }
+          },
+          "required": [
+            "actionType",
+            "fields",
+            "evidence",
+            "missingRequiredFields"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "actionType": {
+              "const": "mutation.personal_task.create"
+            },
+            "fields": {
+              "$ref": "#/definitions/PersonalTaskCreateProposalInputV1"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ProposalEvidenceV1"
+              },
+              "maxItems": 4
+            },
+            "missingRequiredFields": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "maxItems": 4
+            }
+          },
+          "required": [
+            "actionType",
+            "fields",
+            "evidence",
+            "missingRequiredFields"
+          ]
+        }
+      ]
+    },
+    "AgentReadRequestV1": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "toolId": {
+              "const": "read.today_context"
+            },
+            "input": {
+              "$ref": "#/definitions/TodayContextInput"
+            }
+          },
+          "required": [
+            "toolId",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "toolId": {
+              "const": "read.catalog_search"
+            },
+            "input": {
+              "$ref": "#/definitions/CatalogSearchInput"
+            }
+          },
+          "required": [
+            "toolId",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "toolId": {
+              "const": "read.focus_sessions"
+            },
+            "input": {
+              "$ref": "#/definitions/FocusReadInput"
+            }
+          },
+          "required": [
+            "toolId",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "toolId": {
+              "const": "read.tests_day"
+            },
+            "input": {
+              "$ref": "#/definitions/GameDayReadInput"
+            }
+          },
+          "required": [
+            "toolId",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "toolId": {
+              "const": "read.personal_tasks"
+            },
+            "input": {
+              "$ref": "#/definitions/TaskReadInput"
+            }
+          },
+          "required": [
+            "toolId",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "toolId": {
+              "const": "read.capacity_plan"
+            },
+            "input": {
+              "$ref": "#/definitions/CapacityReadInput"
+            }
+          },
+          "required": [
+            "toolId",
+            "input"
+          ]
+        }
+      ]
+    },
+    "AgentPlanV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "responseText": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProposedFactV1"
+          },
+          "maxItems": 32
+        },
+        "readRequests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AgentReadRequestV1"
+          },
+          "maxItems": 8
+        },
+        "actionProposals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AgentActionProposalV1"
+          },
+          "maxItems": 4
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "responseText",
+        "facts",
+        "readRequests",
+        "actionProposals"
+      ]
+    },
+    "UntrustedModelProposalV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "envelopeVersion": {
+          "const": 1
+        },
+        "kind": {
+          "const": "untrusted_model_proposal"
+        },
+        "plan": {
+          "$ref": "#/definitions/AgentPlanV1"
+        }
+      },
+      "required": [
+        "envelopeVersion",
+        "kind",
+        "plan"
+      ]
+    },
+    "ValidatedFocusLogCommandV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "actionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "operationKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "actionHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "targetRefs": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/definitions/ResolvedSubjectRef"
+              },
+              {
+                "$ref": "#/definitions/ResolvedChapterRef"
+              }
+            ]
+          },
+          "maxItems": 2
+        },
+        "expectedRevisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RevisionBindingV1"
+          },
+          "maxItems": 8
+        },
+        "authorization": {
+          "$ref": "#/definitions/ServerAuthorizationEvidenceV1"
+        },
+        "issuedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "toolId": {
+          "const": "mutation.focus.manual_log"
+        },
+        "input": {
+          "$ref": "#/definitions/FocusLogInput"
+        },
+        "timeResolution": {
+          "$ref": "#/definitions/FocusTimeResolutionV1"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "actionId",
+        "ownerId",
+        "operationKey",
+        "actionHash",
+        "toolId",
+        "input",
+        "targetRefs",
+        "expectedRevisions",
+        "authorization",
+        "issuedAt",
+        "timeResolution"
+      ]
+    },
+    "ValidatedTestLogCommandV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "actionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "operationKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "actionHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "targetRefs": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/definitions/ResolvedTestSourceRef"
+              },
+              {
+                "$ref": "#/definitions/ResolvedSubjectRef"
+              },
+              {
+                "$ref": "#/definitions/ResolvedChapterRef"
+              }
+            ]
+          },
+          "maxItems": 3
+        },
+        "expectedRevisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RevisionBindingV1"
+          },
+          "maxItems": 8
+        },
+        "authorization": {
+          "$ref": "#/definitions/ServerAuthorizationEvidenceV1"
+        },
+        "issuedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "toolId": {
+          "const": "mutation.tests.log"
+        },
+        "input": {
+          "$ref": "#/definitions/TestLogInput"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "actionId",
+        "ownerId",
+        "operationKey",
+        "actionHash",
+        "toolId",
+        "input",
+        "targetRefs",
+        "expectedRevisions",
+        "authorization",
+        "issuedAt"
+      ]
+    },
+    "ValidatedPersonalTaskCreateCommandV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "actionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "operationKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "actionHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "targetRefs": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "maxItems": 0
+        },
+        "expectedRevisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RevisionBindingV1"
+          },
+          "maxItems": 0
+        },
+        "authorization": {
+          "$ref": "#/definitions/ServerAuthorizationEvidenceV1"
+        },
+        "issuedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "toolId": {
+          "const": "mutation.personal_task.create"
+        },
+        "input": {
+          "$ref": "#/definitions/TaskCreateInput"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "actionId",
+        "ownerId",
+        "operationKey",
+        "actionHash",
+        "toolId",
+        "input",
+        "targetRefs",
+        "expectedRevisions",
+        "authorization",
+        "issuedAt"
+      ]
+    },
+    "ValidatedExecutionCommandV1": {
+      "oneOf": [
+        {
+          "$ref": "#/definitions/ValidatedFocusLogCommandV1"
+        },
+        {
+          "$ref": "#/definitions/ValidatedTestLogCommandV1"
+        },
+        {
+          "$ref": "#/definitions/ValidatedPersonalTaskCreateCommandV1"
+        }
+      ]
+    },
+    "CommittedActionReceiptV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "status": {
+          "enum": [
+            "committed",
+            "reconciled_committed"
+          ]
+        },
+        "actionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "operationKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "actionHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "recordRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ResolvedEntityRefV1"
+          },
+          "maxItems": 8
+        },
+        "eventRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "maxItems": 8
+        },
+        "committedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "safeSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "toolId": {
+          "type": "string",
+          "pattern": "^mutation\\.[a-z0-9._]+$",
+          "minLength": 10,
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "status",
+        "actionId",
+        "ownerId",
+        "operationKey",
+        "toolId",
+        "actionHash",
+        "recordRefs",
+        "eventRefs",
+        "committedAt",
+        "safeSummary"
+      ]
+    },
+    "NonCommittedActionResultV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "status": {
+          "enum": [
+            "failed",
+            "rejected",
+            "outcome_unknown",
+            "reconciled_failed",
+            "expired"
+          ]
+        },
+        "actionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "operationKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "errorCode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 60
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "status",
+        "actionId",
+        "operationKey",
+        "errorCode"
+      ]
+    },
+    "ActionExecutionResultV1": {
+      "oneOf": [
+        {
+          "$ref": "#/definitions/CommittedActionReceiptV1"
+        },
+        {
+          "$ref": "#/definitions/NonCommittedActionResultV1"
+        }
+      ]
+    },
+    "ProposalResultV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "actionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "enum": [
+            "proposal_only",
+            "awaiting_user",
+            "blocked"
+          ]
+        },
+        "missingRequiredFields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "maxItems": 16
+        },
+        "uncertainties": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "maxItems": 8
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "actionId",
+        "status",
+        "missingRequiredFields",
+        "uncertainties"
+      ]
+    },
+    "TodayContextOutputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "toolId": {
+          "const": "read.today_context"
+        },
+        "observedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "sourceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ResolvedEntityRefV1"
+          },
+          "maxItems": 20
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "recommendation": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 240
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "focusState": {
+              "enum": [
+                "none",
+                "running",
+                "paused"
+              ]
+            },
+            "focusMinutes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1440
+            },
+            "recordedFocusMinutes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1440
+            },
+            "dueReviewCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 500
+            },
+            "openTaskCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 200
+            },
+            "coreProgress": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "completed": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000
+                },
+                "target": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000
+                }
+              },
+              "required": [
+                "completed",
+                "target"
+              ]
+            }
+          },
+          "required": [
+            "recommendation",
+            "focusState",
+            "focusMinutes",
+            "recordedFocusMinutes",
+            "dueReviewCount",
+            "openTaskCount",
+            "coreProgress"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "toolId",
+        "observedAt",
+        "gameDay",
+        "truncated",
+        "sourceRefs",
+        "result"
+      ]
+    },
+    "CatalogSearchOutputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "toolId": {
+          "const": "read.catalog_search"
+        },
+        "observedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "sourceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ResolvedEntityRefV1"
+          },
+          "maxItems": 20
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "candidates": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/Candidate"
+              },
+              "maxItems": 10
+            }
+          },
+          "required": [
+            "candidates"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "toolId",
+        "observedAt",
+        "gameDay",
+        "truncated",
+        "sourceRefs",
+        "result"
+      ]
+    },
+    "FocusSessionsOutputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "toolId": {
+          "const": "read.focus_sessions"
+        },
+        "observedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "sourceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ResolvedEntityRefV1"
+          },
+          "maxItems": 20
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "sessionRef": {
+                    "$ref": "#/definitions/ResolvedEntityRefV1"
+                  },
+                  "gameDay": {
+                    "$ref": "#/definitions/GameDay"
+                  },
+                  "startedAt": {
+                    "$ref": "#/definitions/UtcDateTimeV1"
+                  },
+                  "endedAt": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/UtcDateTimeV1"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "minutes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 600
+                  },
+                  "kind": {
+                    "enum": [
+                      "video",
+                      "tests",
+                      "review",
+                      "analysis",
+                      "forge",
+                      "other"
+                    ]
+                  },
+                  "status": {
+                    "enum": [
+                      "running",
+                      "paused",
+                      "ended"
+                    ]
+                  },
+                  "manual": {
+                    "type": "boolean"
+                  },
+                  "subjectRef": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/ResolvedEntityRefV1"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "chapterRef": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/ResolvedEntityRefV1"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "sessionRef",
+                  "gameDay",
+                  "startedAt",
+                  "endedAt",
+                  "minutes",
+                  "kind",
+                  "status",
+                  "manual",
+                  "subjectRef",
+                  "chapterRef"
+                ]
+              },
+              "maxItems": 20
+            }
+          },
+          "required": [
+            "items"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "toolId",
+        "observedAt",
+        "gameDay",
+        "truncated",
+        "sourceRefs",
+        "result"
+      ]
+    },
+    "TestsDayOutputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "toolId": {
+          "const": "read.tests_day"
+        },
+        "observedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "sourceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ResolvedEntityRefV1"
+          },
+          "maxItems": 20
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "totals": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "correct": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000
+                },
+                "wrong": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000
+                },
+                "blank": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000
+                },
+                "questionCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000
+                },
+                "netPct": {
+                  "type": "number",
+                  "minimum": -100,
+                  "maximum": 100
+                }
+              },
+              "required": [
+                "correct",
+                "wrong",
+                "blank",
+                "questionCount",
+                "netPct"
+              ]
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "testRef": {
+                    "$ref": "#/definitions/ResolvedEntityRefV1"
+                  },
+                  "correct": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000
+                  },
+                  "wrong": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000
+                  },
+                  "blank": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000
+                  },
+                  "choices": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 10
+                  },
+                  "netPct": {
+                    "type": "number",
+                    "minimum": -100,
+                    "maximum": 100
+                  },
+                  "sourceRef": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/ResolvedEntityRefV1"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "testRef",
+                  "correct",
+                  "wrong",
+                  "blank",
+                  "choices",
+                  "netPct",
+                  "sourceRef"
+                ]
+              },
+              "maxItems": 20
+            }
+          },
+          "required": [
+            "totals",
+            "items"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "toolId",
+        "observedAt",
+        "gameDay",
+        "truncated",
+        "sourceRefs",
+        "result"
+      ]
+    },
+    "PersonalTasksOutputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "toolId": {
+          "const": "read.personal_tasks"
+        },
+        "observedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "sourceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ResolvedEntityRefV1"
+          },
+          "maxItems": 20
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "taskRef": {
+                    "$ref": "#/definitions/ResolvedEntityRefV1"
+                  },
+                  "status": {
+                    "enum": [
+                      "open",
+                      "done"
+                    ]
+                  },
+                  "title": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "createdAt": {
+                    "$ref": "#/definitions/UtcDateTimeV1"
+                  }
+                },
+                "required": [
+                  "taskRef",
+                  "status",
+                  "createdAt"
+                ]
+              },
+              "maxItems": 20
+            }
+          },
+          "required": [
+            "items"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "toolId",
+        "observedAt",
+        "gameDay",
+        "truncated",
+        "sourceRefs",
+        "result"
+      ]
+    },
+    "StudyLogHistoryOutputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "toolId": {
+          "const": "read.study_log_history"
+        },
+        "observedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "sourceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ResolvedEntityRefV1"
+          },
+          "maxItems": 20
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "logRef": {
+                    "$ref": "#/definitions/ResolvedEntityRefV1"
+                  },
+                  "status": {
+                    "type": "string",
+                    "maxLength": 40
+                  },
+                  "studiedOn": {
+                    "$ref": "#/definitions/GameDay"
+                  },
+                  "dueOn": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/GameDay"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "logRef",
+                  "status",
+                  "studiedOn",
+                  "dueOn"
+                ]
+              },
+              "maxItems": 20
+            }
+          },
+          "required": [
+            "items"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "toolId",
+        "observedAt",
+        "gameDay",
+        "truncated",
+        "sourceRefs",
+        "result"
+      ]
+    },
+    "ForgeReviewsOutputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "toolId": {
+          "const": "read.forge_reviews"
+        },
+        "observedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "sourceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ResolvedEntityRefV1"
+          },
+          "maxItems": 20
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "cardRef": {
+                    "$ref": "#/definitions/ResolvedEntityRefV1"
+                  },
+                  "dueOn": {
+                    "$ref": "#/definitions/GameDay"
+                  },
+                  "status": {
+                    "type": "string",
+                    "maxLength": 40
+                  },
+                  "subjectRef": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/ResolvedEntityRefV1"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "chapterRef": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/ResolvedEntityRefV1"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "cardRef",
+                  "dueOn",
+                  "status",
+                  "subjectRef",
+                  "chapterRef"
+                ]
+              },
+              "maxItems": 20
+            }
+          },
+          "required": [
+            "items"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "toolId",
+        "observedAt",
+        "gameDay",
+        "truncated",
+        "sourceRefs",
+        "result"
+      ]
+    },
+    "ReflectionStatusOutputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "toolId": {
+          "const": "read.reflection_status"
+        },
+        "observedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "sourceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ResolvedEntityRefV1"
+          },
+          "maxItems": 20
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "field": {
+                    "enum": [
+                      "energyMorning",
+                      "energyNoon",
+                      "energyNight",
+                      "classAttended",
+                      "blocker",
+                      "escapeMinutes",
+                      "spark",
+                      "envDone"
+                    ]
+                  },
+                  "status": {
+                    "enum": [
+                      "answered",
+                      "missing",
+                      "declined",
+                      "unavailable"
+                    ]
+                  }
+                },
+                "required": [
+                  "field",
+                  "status"
+                ]
+              },
+              "maxItems": 8
+            }
+          },
+          "required": [
+            "fields"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "toolId",
+        "observedAt",
+        "gameDay",
+        "truncated",
+        "sourceRefs",
+        "result"
+      ]
+    },
+    "SleepHabitsOutputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "toolId": {
+          "const": "read.sleep_habits"
+        },
+        "observedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "sourceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ResolvedEntityRefV1"
+          },
+          "maxItems": 20
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "gameDay": {
+                    "$ref": "#/definitions/GameDay"
+                  },
+                  "sleepMinutes": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 1440
+                  },
+                  "habitRef": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/ResolvedEntityRefV1"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "habitValue": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 100000
+                  }
+                },
+                "required": [
+                  "gameDay",
+                  "sleepMinutes",
+                  "habitRef",
+                  "habitValue"
+                ]
+              },
+              "maxItems": 20
+            }
+          },
+          "required": [
+            "items"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "toolId",
+        "observedAt",
+        "gameDay",
+        "truncated",
+        "sourceRefs",
+        "result"
+      ]
+    },
+    "CapacityPlanOutputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "toolId": {
+          "const": "read.capacity_plan"
+        },
+        "observedAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "sourceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ResolvedEntityRefV1"
+          },
+          "maxItems": 20
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "days": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "gameDay": {
+                    "$ref": "#/definitions/GameDay"
+                  },
+                  "availableMinutes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1440
+                  },
+                  "plannedMinutes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1440
+                  }
+                },
+                "required": [
+                  "gameDay",
+                  "availableMinutes",
+                  "plannedMinutes"
+                ]
+              },
+              "maxItems": 31
+            }
+          },
+          "required": [
+            "days"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "toolId",
+        "observedAt",
+        "gameDay",
+        "truncated",
+        "sourceRefs",
+        "result"
+      ]
+    },
+    "ResolvedSubjectRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "subject"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedChapterRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "chapter"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedCourseRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "course"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedLessonRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "lesson"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedTestSourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "test_source"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedTestLogRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "test_log"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedPersonalTaskRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "personal_task"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedFocusSessionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "focus_session"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedStudyLogRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "study_log"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedStudyReviewRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "study_review"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedForgeCardRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "forge_card"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedHabitRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "habit"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedPlanItemRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "plan_item"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedAgentQuestionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "agent_question"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "ResolvedAgentActionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "agent_action"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "AgentPermissionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "agent_permission"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "ResolvedAgentPermissionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "agent_permission"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "AgentApprovalRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "agent_approval"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "entityType",
+        "id"
+      ]
+    },
+    "ResolvedAgentApprovalRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entityType": {
+          "const": "agent_approval"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "entityType",
+        "id",
+        "revision"
+      ]
+    },
+    "FocusTimeResolutionV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gameDay": {
+          "$ref": "#/definitions/GameDay"
+        },
+        "timeZone": {
+          "type": "string",
+          "pattern": "^[A-Za-z_+-]+(?:/[A-Za-z0-9._+-]+)*$",
+          "maxLength": 80
+        },
+        "rolloverHour": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23
+        },
+        "localStartDate": {
+          "$ref": "#/definitions/LocalDateV1"
+        },
+        "localStart": {
+          "$ref": "#/definitions/LocalTimeV1"
+        },
+        "startOffsetMinutes": {
+          "type": "integer",
+          "minimum": -840,
+          "maximum": 840
+        },
+        "localEndDate": {
+          "$ref": "#/definitions/LocalDateV1"
+        },
+        "localEnd": {
+          "$ref": "#/definitions/LocalTimeV1"
+        },
+        "endOffsetMinutes": {
+          "type": "integer",
+          "minimum": -840,
+          "maximum": 840
+        },
+        "startAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        },
+        "endAt": {
+          "$ref": "#/definitions/UtcDateTimeV1"
+        }
+      },
+      "required": [
+        "gameDay",
+        "timeZone",
+        "rolloverHour",
+        "localStartDate",
+        "localStart",
+        "startOffsetMinutes",
+        "localEndDate",
+        "localEnd",
+        "endOffsetMinutes",
+        "startAt",
+        "endAt"
+      ]
+    }
+  },
+  "$id": "https://ascent-study.invalid/schemas/agentic-ascent-tool-catalog-v1.json"
 }

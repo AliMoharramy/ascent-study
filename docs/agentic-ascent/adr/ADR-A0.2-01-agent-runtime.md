@@ -8,7 +8,7 @@
 
 Use a lightweight, application-owned orchestrator over the existing `remoteCall` provider adapter for A1. The model returns one strict, versioned proposal object per user turn. The server validates it, resolves only allowlisted read data, and executes no tool until the deterministic policy/consent/precondition checks pass. Keep domain adapters in server code; do not attach domain mutations as model-executable callbacks. Do not add the Vercel AI SDK as a production dependency in A1.
 
-For A1, cap a turn at one planner request, eight bounded read resolutions, four independent write actions, one active write run per owner, and 30 seconds total foreground work. Each provider request reserves and settles budget separately through `ai_budget_reservations`. A provider timeout or invalid object produces no executable proposal. These are recommended initial limits, not existing configuration or ratified quotas; OD05/OD08 must be approved before implementation.
+The provider-request, local-read, independent-write, concurrency, deadline and output-token ceilings are defined once in [the Harness limit table](../06-agent-harness-contracts.md#6-authoritative-initial-limits-cancellation-and-provider-budgets). Each planner request reserves and settles budget through `ai_budget_reservations`. A provider timeout or invalid object produces no executable proposal. Those limits are proposed, not existing configuration or ratified quotas; OD05 remains pending before any remote Agent call.
 
 No streaming is required in A1. The UI may show persisted states such as “planning” or “saving”, but only a committed domain receipt can produce “saved”. A later UX may stream draft text if streaming stays clearly separate from authorization and receipts.
 
@@ -47,10 +47,10 @@ The experiment is not a latency, cost, provider-compatibility, structured-output
 
 ## Runtime contracts implied by this decision
 
-1. Define `AgentPlanV1` as a strict Zod/JSON schema: allowlisted action discriminant, bounded inputs, entity candidate references, fact evidence, missing fields, and uncertainty. Unknown fields and tool IDs reject the whole plan.
-2. The model may request bounded read descriptors, but the application resolves owner-scoped data and returns minimal results. Never expose a database handle, raw SQL, shell, arbitrary URL, or model-selected permission tier.
+1. Define `UntrustedModelProposalV1` containing strict `AgentPlanV1`: bounded read descriptors and discriminated proposal-only action payloads, with evidence quotes and missing facts. Unknown fields, authority fields and unsupported action IDs reject the whole plan.
+2. The model cannot invoke tools. After the one planning response, the application resolves no more than the locally bounded read descriptors and returns minimal server-validated facts to its own policy stage. Never expose a database handle, raw SQL, shell, arbitrary URL, or model-selected permission tier.
 3. Keep provider planning, tool-policy evaluation, and domain execution as separate stages. The runtime cannot call a write adapter directly.
-4. Reserve budget before every external model call using `run_id + step_no` as a unique request identifier. Settle actual usage; preserve the reservation as uncertain when usage is unavailable or the transport outcome is unknown. Exhaustion stops and falls back to manual UI.
+4. Reserve budget before the single external planner request using a stable run-scoped request identifier. Settle actual usage; preserve the reservation as uncertain when usage is unavailable or the transport outcome is unknown. Exhaustion stops and falls back to manual UI. A clarification answer is a new run with a fresh reservation and policy check.
 5. Recheck user owner, data-sharing consent, feature flag, execution grant, action risk, approval binding, target ownership, domain revision, and idempotency key immediately before a domain transaction.
 6. Never hold a user transaction over provider I/O. A write receipt must be persisted with the domain mutation/event/projection or be reconciled by its operation key before any retry.
 7. Treat model text, tool arguments, retrieved note content, and provider error bodies as untrusted. Do not render model claims as execution receipts or log raw prompts/results.
