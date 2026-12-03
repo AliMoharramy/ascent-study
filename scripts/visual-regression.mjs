@@ -8,9 +8,11 @@ import path from "node:path";
 import puppeteer from "puppeteer-core";
 import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
+import { Pool } from "pg";
 import { ensureTemporaryOnboarding, parseQaArgs, scopeQaSessionCookiesToVerifiedCaptureOrigin, validateQaBrowserCaptureUrl, withQaRun } from "./qa-isolation.mjs";
 import { verifyDisposableVisualCaptureBoundary } from "./visual-capture-boundary.mjs";
 import { captureReadyVisualPage, installVisualPageOverrides } from "./visual-capture.mjs";
+import { appendVisualFixtureSnapshot, captureVisualFixtureSnapshot } from "./visual-fixture-snapshot.mjs";
 
 const invocation = parseQaArgs();
 const options = invocation.values;
@@ -80,6 +82,17 @@ const manifest = {
 
 let terminalError = null;
 let captureBoundary = null;
+const snapshotFile = EVIDENCE_DIR ? path.join(EVIDENCE_DIR, "fixture-transitions.json") : null;
+const snapshotPool = snapshotFile ? new Pool({ connectionString: invocation.config.databaseUrl, max: 1, connectionTimeoutMillis: 10_000 }) : null;
+async function snapshotFixture(label) {
+  if (!snapshotPool || !snapshotFile) return;
+  const snapshot = await captureVisualFixtureSnapshot(snapshotPool, {
+    environmentId: invocation.config.expectedEnvironmentId,
+    username: invocation.config.username,
+    label,
+  });
+  appendVisualFixtureSnapshot(snapshotFile, snapshot);
+}
 try {
   if (captureBase !== base) {
     const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -110,13 +123,18 @@ try {
   }
   if (EVIDENCE_DIR && !/^[0-9a-f]{40}$/i.test(BASELINE_COMMIT ?? "")) throw new Error("Could not derive the committed visual baseline source from Git history.");
   await withQaRun({ env: invocation.env }, async (qaRun) => {
+    await snapshotFixture("before-qa-login");
     const login = await qaRun.login();
+    await snapshotFixture("after-qa-login");
     await ensureTemporaryOnboarding(qaRun);
+    await snapshotFixture("after-temporary-onboarding");
     const cookies = login.cookies;
     const browserCookies = captureBase === base ? cookies : scopeQaSessionCookiesToVerifiedCaptureOrigin(cookies, captureBase, captureBoundary);
     const cookieHeader = cookies.map((cookie) => cookie.name + "=" + cookie.value).join("; ");
+    await snapshotFixture("before-live-arena-warmup");
     const arenaWarmup = await qaRun.fetch("/arena", { headers: { cookie: cookieHeader } });
     if (!arenaWarmup.ok) throw new Error("Canonical synthetic arena warm-up failed (HTTP " + arenaWarmup.status + ").");
+    await snapshotFixture("after-live-arena-warmup");
     const csrf = login.csrf ?? "";
     manifest.capture.fixture = {
       id: process.env.VISUAL_FIXTURE_ID ?? "demo-seed-mulberry32-1405",
@@ -284,6 +302,7 @@ try {
   terminalError = safeErrorMessage(error);
   throw error;
 } finally {
+  await snapshotPool?.end();
   if (EVIDENCE_DIR) {
     fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
     manifest.capture.finishedAt = new Date().toISOString();
