@@ -25,6 +25,7 @@ import { buildCommittedActionReceiptV1, reconcileUnknownActionFromDatabaseV1 } f
 import { rotateAgentStoredEnvelopeV1 } from "@/agent/key-lifecycle";
 
 const ownerId = "agent-owner-test";
+const otherOwnerId = "agent-other-owner-test";
 const now = "2026-12-01T10:00:00.000Z";
 
 describe("Agent durable persistence (disposable PostgreSQL only)", () => {
@@ -33,6 +34,9 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
 
   beforeAll(async () => {
     testDb = await createTestDb({ label: "agent" });
+    // The app intentionally enforces one user. Drop that singleton index only inside this
+    // isolated synthetic schema so owner-scoping can be tested with two populated owners.
+    await testDb.query("DROP INDEX uq_users_singleton");
     await testDb.db.insert(users).values({
       id: ownerId,
       username: "agent-test",
@@ -41,18 +45,27 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
       createdAt: now,
       updatedAt: now,
     });
+    await testDb.db.insert(users).values({
+      id: otherOwnerId,
+      username: "agent-other-test",
+      name: "Other Agent Test",
+      passwordHash: "synthetic-hash",
+      createdAt: now,
+      updatedAt: now,
+    });
   });
 
   beforeEach(async () => {
     await deleteAgentDataV1({ db: testDb.db, ownerId, now });
+    await deleteAgentDataV1({ db: testDb.db, ownerId: otherOwnerId, now });
   });
 
   afterAll(async () => {
     await testDb?.close();
   });
 
-  async function conversation(id: string) {
-    await createAgentConversationV1({ db: testDb.db, ownerId, conversationId: id, createdAt: now });
+  async function conversation(id: string, conversationOwnerId = ownerId) {
+    await createAgentConversationV1({ db: testDb.db, ownerId: conversationOwnerId, conversationId: id, createdAt: now });
   }
 
   async function requestEnvelope(runId: string, value: string, requestOwnerId = ownerId) {
@@ -108,6 +121,8 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
     await conversation("conversation-export-owner");
     await createAgentConversationV1({ db: testDb.db, ownerId, conversationId: "conversation-export-title", createdAt: now, title: "My private study thread", keys });
     await createAgentMessageV1({ db: testDb.db, ownerId, conversationId: "conversation-export-title", messageId: "message-export-owner", role: "user", content: "Keep this encrypted", createdAt: now, keys });
+    await conversation("conversation-export-other", otherOwnerId);
+    await createAgentMessageV1({ db: testDb.db, ownerId: otherOwnerId, conversationId: "conversation-export-other", messageId: "message-export-other", role: "user", content: "Other owner's private message", createdAt: now, keys });
     keys.addVersion("synthetic-2");
     keys.setCurrent("synthetic-2");
     await expect(rotateAgentStoredEnvelopeV1({
@@ -137,14 +152,16 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
       .rejects.toMatchObject({ code: "idempotency_conflict" });
 
     const exported = await exportAgentDataV1({ db: testDb.db, ownerId, exportedAt: now, keys });
-    const otherOwnerExport = await exportAgentDataV1({ db: testDb.db, ownerId: "agent-other-owner-test", exportedAt: now, keys });
+    const otherOwnerExport = await exportAgentDataV1({ db: testDb.db, ownerId: otherOwnerId, exportedAt: now, keys });
     expect(exported).toMatchObject({ format: "ascent-agent-export", version: 1, ownerId });
     expect(exported.conversations).toContainEqual(expect.objectContaining({ id: "conversation-export-title", title: "My private study thread" }));
     expect(exported.messages).toContainEqual(expect.objectContaining({ id: "message-export-owner", content: "Keep this encrypted" }));
     expect(exported.conversations.some((item) => item.id === "conversation-export-other")).toBe(false);
     expect(exported.messages.some((item) => item.id === "message-export-other")).toBe(false);
-    expect(otherOwnerExport.conversations).toEqual([]);
-    expect(otherOwnerExport.messages).toEqual([]);
+    expect(otherOwnerExport.conversations).toContainEqual(expect.objectContaining({ id: "conversation-export-other" }));
+    expect(otherOwnerExport.messages).toContainEqual(expect.objectContaining({ id: "message-export-other", content: "Other owner's private message" }));
+    expect(otherOwnerExport.conversations.some((item) => item.id === "conversation-export-title")).toBe(false);
+    expect(otherOwnerExport.messages.some((item) => item.id === "message-export-owner")).toBe(false);
     expect(otherOwnerExport.runs).toEqual([]);
     expect(otherOwnerExport.actions).toEqual([]);
     expect(exported.actions[0]).toMatchObject({ id: actionId, command: { input: { title: "Exported task title" } } });
