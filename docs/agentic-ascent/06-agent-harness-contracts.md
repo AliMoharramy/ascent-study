@@ -1,7 +1,7 @@
 # A0.2 — Agent Harness contracts
 
-**Status:** R1-consistent proposed A1 contract; owner ratification remains required for OD01–OD08. No runtime is enabled by this document.
-**Evidence baseline:** `272204d95423a8e6fa512f7677868ceda8cab74d`
+**Status:** The bounded A1 runtime contract and OD01–OD08 product direction are ratified; this document does not enable a runtime or grant execution permission.
+**Evidence baseline:** `1bff3aa508dc3b0caad5e16c8966b8d5df23aad1`
 **Related:** [runtime ADR](adr/ADR-A0.2-01-agent-runtime.md), [tool catalog v1](tool-catalog.v1.json) and its [metadata schema](tool-catalog.v1.schema.json), [persistence](07-persistence-and-migrations.md), [permissions and privacy](08-permissions-and-privacy.md).
 
 ## 1. Harness boundary
@@ -113,7 +113,7 @@ Every client turn, local read resolution, action and domain operation has a dist
 
 ## 6. Authoritative initial limits, cancellation and provider budgets
 
-This is the single source of proposed A1 limits. OD05 remains pending owner ratification; these are guardrails, not measured SLOs or active runtime settings.
+This is the single source of bounded A1 runtime-contract limits ratified under OD05. They are guardrails, not measured SLOs, active runtime settings, provider/model selection or the separately approved Agent budget.
 
 | Limit | A1 proposal | Behavior when reached |
 |---|---:|---|

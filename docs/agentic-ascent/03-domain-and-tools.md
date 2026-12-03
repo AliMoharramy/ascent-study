@@ -1,6 +1,6 @@
 # 03 — Domain integration and tool contracts
 
-**Status:** Proposed contracts, not an inventory of already-implemented tools.
+**Status:** Ratified product scope is reflected in the proposed contracts; these are not an inventory of enabled or already-implemented runtime tools.
 
 ## Contract principles (T01–T07)
 
@@ -34,7 +34,7 @@ Read tools are scoped and bounded (pagination, selected fields, date range). Mod
 | propose_question / snooze | new agent questions/workflows | R1 under notification grant; dedupe, expiry and owner scope; no automatic response |
 | correct_action | domain-specific correction/compensating event | Deferred to A2; exact target, expected version, preview and approval required. A1 provides the existing manual workflow because no general correction adapter is ratified. |
 
-The exact A1.3 mutation allowlist is `mutation.focus.manual_log`, `mutation.tests.log` and `mutation.personal_task.create`. Every other mutation catalog entry is unavailable in A1, including R2 actions and tools whose initial milestone is A2 or later. R1 actions initially run with preview in advisor mode. Managed mode is opt-in for explicit low-risk actions after A1 gates. Do not expose all families at once. Tool coverage may require new service-level adapters, schemas or migrations; unsupported operations must be disabled, not simulated via direct SQL.
+The exact A1.3 mutation allowlist is `mutation.focus.manual_log`, `mutation.tests.log` and `mutation.personal_task.create`. Every other mutation catalog entry is unavailable in A1, including all R2 actions; exact per-action confirmation does not make an R2 tool available in A1. R1 actions initially run with preview in advisor mode. Managed mode is opt-in for explicit low-risk actions after A1 gates. Do not expose all families at once. Tool coverage may require new service-level adapters, schemas or migrations; unsupported operations must be disabled, not simulated via direct SQL.
 
 ## Proposed envelope (illustrative)
 

@@ -1,6 +1,6 @@
 # 02 — Architecture, data model and safety RFC
 
-**Status:** Proposed. Current baseline in README; names below are conceptual until ratified.
+**Status:** OD01–OD08 product and architecture direction is ratified; implementation details and runtime authorization remain separate gates.
 
 ## Current system and gaps
 
@@ -51,7 +51,7 @@ Permissions are intersections of authenticated owner, enabled feature, explicitl
 |---|---|---|
 | R0 Read | Allowed within active scope | Today summary, eligible courses, due counts; remote sharing separately gated |
 | R1 Explicit low-risk write | Auto only under an owner-ratified narrow grant | A1.3 candidate allowlist: new nonoverlapping manual focus with explicit start, explicit test counts, and personal-task creation. Reflection/check-in, sleep, habit, task update and corrections are deferred. |
-| R2 Reviewable consequential write | Approval bound to exact diff | Correct existing record, finish/mark lesson done if not unambiguously authorized, reschedule existing due review, capacity/plan change |
+| R2 Reviewable consequential write | Exact-diff approval is a future-milestone control | A2 or later only; R2 execution is unavailable in A1 even after exact per-action confirmation. Examples include correcting an existing record, changing lesson status, rescheduling a review or applying a capacity/plan change. |
 | R3 Restricted | Explicit confirmation plus supported domain workflow or manual-only | Delete/undo, broad weekly rebalance, historical closed-day correction |
 | R4 Forbidden | Never exposed | Raw SQL, credentials, auth, infra, schema, score/XP overrides, bypass closure/consent |
 

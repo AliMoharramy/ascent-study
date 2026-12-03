@@ -1,6 +1,6 @@
 # ADR-A0.2-01 — Bounded Agent runtime
 
-**Status:** Recommended; OD05 needs owner ratification before A1 remote Agent calls.
+**Status:** OD05 ratifies the bounded application-owned runtime direction over the existing provider adapter. This ADR does not select a provider/model, approve the separate Agent budget, authorize remote calls or enable a runtime.
 **Date:** 2026-12-02
 **Decision scope:** A1 runtime and provider boundary. This ADR does not authorize an Agent feature, production dependency, provider data transfer, migration, or deployment.
 
@@ -8,7 +8,7 @@
 
 Use a lightweight, application-owned orchestrator over the existing `remoteCall` provider adapter for A1. The model returns one strict, versioned proposal object per user turn. The server validates it, resolves only allowlisted read data, and executes no tool until the deterministic policy/consent/precondition checks pass. Keep domain adapters in server code; do not attach domain mutations as model-executable callbacks. Do not add the Vercel AI SDK as a production dependency in A1.
 
-The provider-request, local-read, independent-write, concurrency, deadline and output-token ceilings are defined once in [the Harness limit table](../06-agent-harness-contracts.md#6-authoritative-initial-limits-cancellation-and-provider-budgets). Each planner request reserves and settles budget through `ai_budget_reservations`. A provider timeout or invalid object produces no executable proposal. Those limits are proposed, not existing configuration or ratified quotas; OD05 remains pending before any remote Agent call.
+The provider-request, local-read, independent-write, concurrency, deadline and output-token ceilings are defined once in [the Harness limit table](../06-agent-harness-contracts.md#6-authoritative-initial-limits-cancellation-and-provider-budgets). Each planner request reserves and settles budget through `ai_budget_reservations`. A provider timeout or invalid object produces no executable proposal. OD05 ratifies these bounded runtime-contract ceilings as design limits, not active settings or cost quotas. Provider/model selection, the separate Agent budget and authorization for real remote calls remain open.
 
 No streaming is required in A1. The UI may show persisted states such as “planning” or “saving”, but only a committed domain receipt can produce “saved”. A later UX may stream draft text if streaming stays clearly separate from authorization and receipts.
 
@@ -62,7 +62,7 @@ The experiment is not a latency, cost, provider-compatibility, structured-output
 - The Agent is initially one-shot and non-streaming; a missing field or ambiguous entity returns a durable clarification instead of an unbounded tool loop.
 - Read and write tools share a typed registry, but only the execution engine can invoke mutation adapters.
 - SDK-generated usage or approval metadata may be useful later, but it never replaces the existing reservation ledger, consent model, user transaction, approval hash, or execution receipt.
-- Choosing a specific production provider/model, consent wording, data retention and Agent quotas remains an owner decision under OD02, OD05 and OD06.
+- OD02, OD05 and OD06 ratify product and architectural direction only. A production provider/model, exact consent wording, separate Agent budget and technical retention, encryption/key-management and backup design remain unresolved.
 
 ## Primary technical references
 

@@ -1,7 +1,7 @@
 # A0.2 — Permissions, autonomy and privacy
 
-**Status:** Proposed product and privacy contract. Owner ratification required; no grant is created by RFC approval or this document.
-**Evidence baseline:** `272204d95423a8e6fa512f7677868ceda8cab74d`
+**Status:** OD01–OD08 product scope is ratified; no runtime grant is created by that ratification, RFC approval or this document.
+**Evidence baseline:** `1bff3aa508dc3b0caad5e16c8966b8d5df23aad1`
 **Related:** [Harness](06-agent-harness-contracts.md), [persistence](07-persistence-and-migrations.md), [catalog](tool-catalog.v1.json).
 
 ## 1. Two independent permissions
@@ -48,7 +48,7 @@ Context minimization is field-based: build a typed allowlisted payload, not a se
 |---|---|---|---|
 | R0 — read | Today snapshot, course/catalog lookup | Authenticated owner read; provider transmission still needs the relevant sharing grant | Read handler is side-effect-free, bounded, and owner scoped. |
 | R1 — reversible routine record | A1.3 candidates: explicit manual focus log, explicit test result, ordinary personal-task create | Requires an owner-ratified managed grant limited to the exact action class or per-action confirmation; no default grant | Required fields, ownership, dedupe and fresh preconditions checked; committed outcomes return receipts. Task update, correction, check-in, sleep and habit writes are outside A1.3. |
-| R2 — consequential planning/progress | Study-log remote submit, lesson status, plan diff application | Per-action confirmation in A1; never infer or use a blanket grant | Preview exact affected targets and source/plan revision; remote study submission also needs existing per-attempt consent. |
+| R2 — consequential planning/progress | Study-log remote submit, lesson status, plan diff application | Unavailable in A1, even after exact per-action confirmation. Any later execution requires a separately approved milestone and exact-diff control. | Preview exact affected targets and source/plan revision; remote study submission also needs existing per-attempt consent. |
 | R3 — destructive, financial, identity, security, arbitrary bulk | Delete history, edit XP, account/security settings, external communication | Excluded from catalog and A1 | No conversational exception. Requires separate product and security review/milestone. |
 
 The catalog's risk label is immutable server metadata. Risk may be raised when input contains sensitive data or a batch affects multiple targets; it can never be lowered by the model. A1 does not permit arbitrary deletion, direct SQL, arbitrary network/shell, credential/auth access, generic table updates, or XP/reward overrides.
@@ -65,7 +65,7 @@ The catalog's risk label is immutable server metadata. Risk may be raised when i
 
 ## 6. Proactive questions and cadence
 
-Proactive behavior is off by default. If introduced, users choose allowed days/time window, timezone, quiet hours, maximum questions per day/week, notification channels and categories of context that may be used. Recheck preferences, category consent and execution permissions at enqueue and delivery time. Deduplicate repeated questions by owner, intent, target and active window. Do not ask the same unanswered question again before snooze/expiry policy permits.
+OD04 approves opt-in proactive delivery of up to two configurable prompt occasions per day, with no interruption of active focus. Exact days, time windows, channels, timezone/quiet-hour behavior and scheduler cadence remain for A3. Proactive behavior stays off by default until the user opts in; recheck preferences, category consent and execution permissions at enqueue and delivery time. Deduplicate by owner, intent, target and active window. Do not ask again before snooze/expiry policy permits; honor quiet hours, declines and protected/paused state.
 
 Do not use engagement, streak pressure, guilt, urgency or reward loss to elicit a response. Avoid prompts during quiet hours, after repeated declines, when the account is in a protected/paused state, or when the answer is no longer actionable. Each prompt must include a concise reason and controls to answer, snooze, disable or revoke.
 
@@ -74,7 +74,7 @@ Do not use engagement, streak pressure, guilt, urgency or reward loss to elicit 
 - No private user data may be sent to a model/provider without an explicit, category-matched sharing grant. A provider call with no eligible context must be skipped or use a clearly disclosed no-private-data path.
 - Store only minimal action/run state and user-visible transcript. Do not store chain-of-thought, hidden prompt traces, raw content in operational logs, or unconfirmed long-term memory.
 - Keep encrypted transport/storage under existing platform controls; never log auth secrets or provider credentials. Provider retention/training terms and processing geography must be reviewed before launch and represented in consent copy.
-- Export and deletion scope, retention duration, provider-side deletion capability, application-level encryption and legal requirements remain owner decisions (OD06). The 90-day transcript proposal in [07](07-persistence-and-migrations.md) is not a compliance determination.
+- OD06 approves 90-day conversation history, one-year receipt metadata and application-level protection/encryption of sensitive fields. Exact technical protection, key management, backup retention and deletion propagation, export/delete semantics, provider-side deletion capability and legal requirements remain to be specified before affected persistence. The approved retention periods are product decisions, not a legal sufficiency determination.
 - Account-scoped data remains isolated. The current singleton app architecture does not justify relaxing owner filters or treating public course metadata as a path to private course progress.
 
 ## 8. Manual fallback and correction

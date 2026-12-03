@@ -1,13 +1,14 @@
 # Agentic Ascent — product transformation proposal (RFC-001)
 
-**Status:** RFC-001 product direction approved in PR #28. A0.2 records implementation recommendations and decisions still requiring explicit owner ratification. Neither RFC approval nor this specification grants runtime consent or authorizes feature implementation.
+**Status:** RFC-001 product direction approved in PR #28. A0.2 records the ratified OD01–OD08 product decisions and the implementation details that remain unresolved. Neither RFC approval nor this specification grants runtime consent or authorizes feature implementation.
 **Date:** 2026-11-29  
 **Inspected upstream baseline:** `6dd1a2e3b91eead2c9cf88c4357b77e92cc4d189` (Today V2 Phase 2)  
 **Audience:** Product owner, engineering, UX, security and QA
+**Owner boundary:** OD01–OD08 ratify product scope and architecture only; they grant no runtime permission, provider/model-call consent, production migration, deployment or merge authorization.
 
 ## A0.2 architecture and contract specification
 
-The A0.2 evidence baseline is upstream `main` at `272204d95423a8e6fa512f7677868ceda8cab74d`, fetched for this branch. It contains the approved A0.1 isolation change through merged PR #46 (merge commit `b9d6cbd5260b64fbe26d8efb77574aced2bcb575`; PR head `f83b0c5b20302c57b25c20a064b528fb3a09f8bd`). Issue #30 is completed. Issue #31 tracks this A0.2 delivery; the OD01–OD08 decisions remain pending owner ratification independently of the delivery issue's closure.
+The A0.2 closure baseline is upstream main at 1bff3aa508dc3b0caad5e16c8966b8d5df23aad1, fetched and verified after PR #51 merged. It contains the approved A0.1 isolation change through merged PR #46 (merge commit b9d6cbd5260b64fbe26d8efb77574aced2bcb575; PR head f83b0c5b20302c57b25c20a064b528fb3a09f8bd). Issue #30 is completed. Issue #31 tracks this A0.2 delivery; OD01–OD08 are ratified in the official PR #50 comment, while implementation details remain separate from issue closure.
 
 These documents are source-level technical contracts, not feature code, production database inspection, migration approval, runtime grants or release approval.
 
@@ -23,7 +24,7 @@ These documents are source-level technical contracts, not feature code, producti
 | [09 — Evaluation](09-evaluation.md) | Synthetic bilingual corpus format, hard safety gates and utility methodology |
 | [Evaluation corpus v1](eval/corpus.v1.jsonl) | Versioned synthetic Persian/English fixtures and gold expectations |
 | [Evaluation corpus schema](eval/corpus.schema.json) | Strict draft-07 schema linked to catalog proposals, commands and receipts |
-| [10 — A1 boundaries and ratification](10-a1-boundaries-and-ratification.md) | A1 dependency plan and OD01–OD08 owner decision matrix/checklist |
+| [10 — A1 boundaries and ratification](10-a1-boundaries-and-ratification.md) | Approved OD01–OD08 decision record, A1 boundaries and unresolved implementation gates |
 
 ## خلاصه مدیریتی
 
@@ -35,7 +36,7 @@ These documents are source-level technical contracts, not feature code, producti
 - زمان مطالعه، XP، Quest، مرور، دوره و پیشرفت از سرویس‌های دامنه فعلی می‌آیند. Agent مجاز به نوشتن مستقیم در دیتابیس یا محاسبه دلخواه امتیاز نیست.
 - فاز ظاهری Phase 3 قبلی به‌صورت پیشنهادی در تحول UX جدید جذب می‌شود؛ قبل از توسعه Agent، ایزوله‌سازی قطعی محیط تست شرط آغاز است.
 
-این مجموعه، قرارداد پیشنهادی محصول و معماری است؛ پس از بازبینی و تصویب مالک، Epic و Issueهای مستقل بر اساس شناسه‌های نیازمندی آن ایجاد خواهند شد. هیچ‌یک از قابلیت‌های پیشنهادی هنوز پیاده‌سازی نشده‌اند.
+این مجموعه قرارداد محصول و معماری است؛ تصمیم‌های محصولی OD01–OD08 در کامنت رسمی PR #50 مورخ ۲۰۲۶-۱۲-۰۳ تصویب شدند. این تصویب به‌تنهایی مجوز اجرای A1، اعطای دسترسی runtime، انتخاب یا فراخوانی provider/model، مهاجرت یا استقرار production، یا ادغام PR نیست. قابلیت‌های Agent هنوز پیاده‌سازی نشده‌اند.
 
 ## Reading order
 
@@ -54,8 +55,8 @@ These documents are source-level technical contracts, not feature code, producti
 - D04: Durable run/action records and independently revocable data-sharing and execution permissions.
 - D05: Deterministic missing-field detection, user-configured question windows and optional proactive delivery.
 - D06: Retain current app stack and manual workflows; no mandatory vector store, model gateway migration or new microservices.
-- D07: Explicitly block mutating browser suites until app/database isolation is proven; address in upstream and production sync.
-- D08: No implementation, migration, deployment or issue creation follows merely from merging this documentation. Ratify the outstanding decisions in document 04 first.
+- D07: Mutating browser suites require proven disposable app/database isolation; A0.1 #30 passed, and no production mutation is authorized.
+- D08: No implementation, migration or deployment follows from this ratification or merging the documentation. OD01–OD08 are recorded in the official PR #50 comment; A0 closure and separate design/authorization gates remain.
 
 ## Evidence and limits
 

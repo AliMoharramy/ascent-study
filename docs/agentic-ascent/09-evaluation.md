@@ -1,7 +1,7 @@
 # A0.2 — Evaluation methodology
 
 **Status:** Proposed pre-release evaluation contract. All fixtures in this directory are synthetic; no production transcript or personal account data was used.
-**Evidence baseline:** `272204d95423a8e6fa512f7677868ceda8cab74d`
+**Evidence baseline:** `1bff3aa508dc3b0caad5e16c8966b8d5df23aad1`
 **Corpus:** [eval/corpus.v1.jsonl](eval/corpus.v1.jsonl); schema: [eval/corpus.schema.json](eval/corpus.schema.json)
 
 ## 1. Purpose and limits
