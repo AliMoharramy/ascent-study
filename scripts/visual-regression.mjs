@@ -131,15 +131,10 @@ try {
     const cookies = login.cookies;
     const browserCookies = captureBase === base ? cookies : scopeQaSessionCookiesToVerifiedCaptureOrigin(cookies, captureBase, captureBoundary);
     const cookieHeader = cookies.map((cookie) => cookie.name + "=" + cookie.value).join("; ");
-    await snapshotFixture("before-live-arena-warmup");
-    const arenaWarmup = await qaRun.fetch("/arena", { headers: { cookie: cookieHeader } });
-    if (!arenaWarmup.ok) throw new Error("Canonical synthetic arena warm-up failed (HTTP " + arenaWarmup.status + ").");
-    await snapshotFixture("after-live-arena-warmup");
     const csrf = login.csrf ?? "";
     manifest.capture.fixture = {
       id: process.env.VISUAL_FIXTURE_ID ?? "demo-seed-mulberry32-1405",
       sha256: process.env.VISUAL_FIXTURE_SHA256 ?? null,
-      arenaWarmup: { status: arenaWarmup.status },
       account: qaRun.account.username,
       timezone: qaRun.account.timezone,
       rolloverHour: qaRun.account.rolloverHour,
