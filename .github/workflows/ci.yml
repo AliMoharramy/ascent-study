@@ -357,6 +357,18 @@ jobs:
           wait_for_app visual-pr-app "$VISUAL_PR_URL"
           wait_for_app visual-pr-qa-app "$VISUAL_QA_URL"
 
+      - name: Snapshot disposable PR fixture after app startup
+        if: always() && steps.visual_apps.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/visual-regression-evidence"
+          docker run --rm --user "$(id -u):$(id -g)" --network visual-pr-net \
+            -v "$RUNNER_TEMP/visual-regression-evidence:/evidence" \
+            -e VISUAL_SNAPSHOT_DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent \
+            -e VISUAL_FIXTURE_SNAPSHOT_FILE=/evidence/fixture-transitions.json \
+            -e VISUAL_FIXTURE_SNAPSHOT_STDOUT=true \
+            -e QA_EXPECTED_ENVIRONMENT_ID="$QA_PR_ENVIRONMENT_ID" -e QA_USERNAME="$QA_USERNAME" \
+            visual-pr:tools node /app/scripts/visual-fixture-snapshot.mjs --label after-app-startup
 
       - name: Capture current base and PR under identical browser conditions
         id: paired_visual
@@ -365,6 +377,17 @@ jobs:
           VISUAL_EVIDENCE_DIR: ${{ runner.temp }}/visual-baseline-reconciliation
         working-directory: pr
         run: node scripts/visual-revision-evidence.mjs
+      - name: Snapshot disposable PR fixture after fixed-clock paired capture
+        if: always() && steps.visual_apps.outcome == 'success'
+        run: |
+          set -euo pipefail
+          docker run --rm --user "$(id -u):$(id -g)" --network visual-pr-net \
+            -v "$RUNNER_TEMP/visual-regression-evidence:/evidence" \
+            -e VISUAL_SNAPSHOT_DATABASE_URL=postgresql://visual:visual-only-not-prod@visual-pr-db/ascent \
+            -e VISUAL_FIXTURE_SNAPSHOT_FILE=/evidence/fixture-transitions.json \
+            -e VISUAL_FIXTURE_SNAPSHOT_STDOUT=true \
+            -e QA_EXPECTED_ENVIRONMENT_ID="$QA_PR_ENVIRONMENT_ID" -e QA_USERNAME="$QA_USERNAME" \
+            visual-pr:tools node /app/scripts/visual-fixture-snapshot.mjs --label after-fixed-clock-paired-evidence
       - name: Run the mandatory canonical QA visual baseline gate
         if: always() && steps.visual_apps.outcome == 'success'
         working-directory: pr
@@ -372,6 +395,7 @@ jobs:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           VISUAL_EVIDENCE_DIR: ${{ runner.temp }}/visual-regression-evidence
           VISUAL_CHECKOUT_SHA: ${{ github.event.pull_request.head.sha }}
+          VISUAL_FIXTURE_SNAPSHOT_STDOUT: "true"
         run: node scripts/visual-regression.mjs
       - name: Upload standard visual regression evidence
         if: always()
