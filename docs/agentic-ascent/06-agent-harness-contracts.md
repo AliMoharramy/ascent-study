@@ -19,7 +19,7 @@ For each submitted user turn, the model may classify intent, extract typed field
 | Proposal parser | Parse one strict `UntrustedModelProposalV1` containing `AgentPlanV1`; reject unknown fields, invalid enums, unsupported action kinds, ungrounded values and unsafe or unresolved entities. |
 | Policy engine | Resolve static risk, data class, execution grant, user mode, quiet hours, action-specific limits and confirmation requirement. |
 | Tool registry | Expose only catalog entries enabled for the milestone; tool metadata and schemas are server-owned and versioned. |
-| Execution gateway | Re-read target and preconditions; bind approval, operation key and expected revision; call one domain adapter; persist receipt/reconciliation state. |
+| Execution gateway | Revalidate authorization, fencing and target preconditions inside the owner transaction; call one domain adapter that commits the domain result and matching receipt atomically; reconcile only an uncertain commit by its original operation key. |
 | Delivery adapter | Persist the message/job first; deliver through existing app surfaces; never use a notification as the only record of a pending or completed action. |
 
 ## 2. Request and execution sequence
@@ -50,16 +50,16 @@ sequenceDiagram
     H->>DB: Persist immutable action intent and operation key
     H->>X: Dispatch validated action
     X->>D: Narrow typed call with owner/key/revision
-    D->>DB: Domain record + event in existing transaction
-    D-->>X: Domain result
-    X->>DB: Persist/reconcile receipt
+    D->>DB: Owner transaction rechecks grant, fence and revisions; writes domain/event/action state/receipt
+    D-->>X: Committed result or uncertain commit outcome
+    X->>DB: Reconcile by original operation key only if commit outcome is uncertain
     H-->>U: Report only the recorded outcome
   end
 ```
 
 A read descriptor is a local server resolution, not a provider request or model-directed tool call. The single planning response may name bounded read descriptors and up to four action proposals. The application resolves those descriptors after the planning response, validates the completed action facts, and then applies policy. If required information is missing, it persists a focused clarification; the user's answer starts a new interactive run with fresh consent, authorization, budget and limit checks. It is not a continuation request hidden inside the prior run.
 
-If the process crashes after a domain commit but before the Harness receipt, retry/reconciliation must look up the same immutable operation key. It must not issue a second logical action with a fresh key. If the domain cannot prove whether an operation committed, mark it `outcome_unknown`, stop automatic retries, and present a truthful recovery path.
+If the process loses the response to an owner transaction, retry/reconciliation must look up the same immutable operation key because the domain write and receipt commit together. It must not issue a second logical action with a fresh key. If lookup cannot prove whether the transaction committed, mark it `outcome_unknown`, stop automatic retries, and present a truthful recovery path.
 
 ## 3. Run and action state machines
 
@@ -106,8 +106,8 @@ Every client turn, local read resolution, action and domain operation has a dist
 - A retry with the same key and same canonical payload returns the original receipt.
 - A retry with the same key but a different payload is rejected as a conflict.
 - A different key with a semantically duplicate action is detected where the domain has a natural uniqueness boundary; otherwise it is surfaced as a duplicate candidate for confirmation and is not silently merged.
-- Recheck mutable target ownership and revision immediately before dispatch. Per-user advisory locks are held only inside the local domain transaction; never across provider calls, questions or notification delivery.
-- Domain record and domain event must remain atomic under the current `withUserTransaction`/event-store conventions. Harness receipts are inserted in the same transaction only where they share the connection and transaction boundary; otherwise reconciliation by operation key is required.
+- Each A1.3 adapter revalidates the authenticated owner, exact active execution grant or approval, policy version and revocation state, action hash, expected target revisions and current fencing generation inside one owner-scoped `withUserTransaction`, under the same owner/permission lock used by revocation.
+- The domain row/event/projection, stable operation key, final action state and matching success receipt commit atomically in that transaction. No unprotected check-then-dispatch gap is allowed; if a domain service cannot participate in this transaction, defer its adapter from A1.3 until it can. Provider calls, questions and notification delivery remain outside DB transactions/advisory locks.
 - Multi-action plans are not one implicit transaction. Persist each dependency edge, execute each eligible action independently in a deterministic topological order, and report truthful partial completion. A1.3's three domain writes are independent; dependent plans remain deferred. Do not retry committed children when a later user turn resumes the parent.
 - Corrections use an explicit inverse/compensation operation if the domain supports one, or a new user-approved correction. Never delete or rewrite history to simulate rollback.
 
