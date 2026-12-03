@@ -1,4 +1,6 @@
-# 03 — Data and tool contracts v1 (proposed)
+# 03 — Data and tool contracts v1 (implementation contract draft)
+
+Product category boundaries approved 2026-12-03; exact schemas, source mappings and compatibility remain to be verified in AC01/AC03. No implementation authorized.
 
 Each tool has strict typed input/output schemas, readOnlyHint true (hint is not enforcement), deterministic allowlist, scope validation at invocation, no arbitrary query/filter language and no owner_id parameter. Version public contract independently from MCP protocol. Owner resolved server-side. Tool listing hides unauthorized tools where compatible; direct invocation still denied. Field-level allowlists reviewed before implementation.
 

@@ -1,10 +1,10 @@
 # 05 — Delivery plan, acceptance and release gates
 
-Milestone proposed: Ascent Connect v1 — Secure Read-Only MCP. No due date set until AC01 estimate and owner capacity. All work is separately reviewed; this RFC does not authorize implementation, migration, deployment or merge.
+Milestone: Ascent Connect v1 — Secure Read-Only MCP; owner reports creation on 2026-12-03. Native milestone number and membership pending verification. No due date proposed until AC01 estimate and owner capacity. Product decisions are approved; implementation expressly on hold, including AC01. All work separately reviewed; no migration, deployment or merge authorized.
 
 | ID | Work package | Depends on | Exit evidence |
 |---|---|---|---|
-| AC00 | RFC approval and epic tracking | none | owner ratifies scope, risks, exclusions and milestone |
+| AC00 | RFC approval and epic tracking | none | scope decisions ratified; documentation merge and start authorization pending |
 | AC01 | Protocol, SDK and OAuth spike / ADR | AC00 | pinned spec/library, OAuth/PAT proof, Next/Vercel/Docker matrix, estimates |
 | AC02 | Credential lifecycle, consent persistence and policy | AC01 | additive migration, scopes, atomic revoke/rotate, backup restore, isolated PG tests |
 | AC03 | Owner-scoped context read service and catalog | AC01 | strict schemas, canonical metrics, ownership tests, bounded query/response |
@@ -14,10 +14,10 @@ Milestone proposed: Ascent Connect v1 — Secure Read-Only MCP. No due date set 
 | AC07 | Interoperability, QA and release documentation | AC06 | real compatible clients on synthetic staging, latency/load evidence, manual rollback drill |
 | AC08 | Controlled rollout and downstream handoff | AC07 | owner approval, explicit migrations, canary, rollback, growth_system sync plan |
 
-AC02 and AC03 may proceed in parallel after approved contracts. AC04 must integrate both. Each issue maps to FR/NFR and threat controls, each PR cites issue and exact head evidence. No unapproved downstream sync or production deployment. Maintain existing Agentic Ascent phase gates; coordinate shared policy code rather than replacing it.
+After explicit start authorization and accepted AC01 contracts, AC02 and AC03 may proceed in parallel. AC04 must integrate both. Each issue maps to FR/NFR and threat controls, each PR cites issue and exact head evidence. No unapproved downstream sync or production deployment. Maintain existing Agentic Ascent phase gates; coordinate shared policy code rather than replacing it.
 
-## Owner decisions
-OD-C01: approve read-only v1 categories (no raw notes/reflections/wellness); OD-C02: approve OAuth primary/PAT secondary, provider choice gated by AC01; OD-C03: approve per-connection expiry, audit retention and rate/size targets; OD-C04: approve no new multi-account architecture; OD-C05: approve rollout target and separate downstream sync after gates. Record changes in ADR; no assumption of runtime consent.
+## Owner decisions (ratified 2026-12-03)
+OD-C01: approve read-only v1 categories (no raw notes/reflections/wellness); OD-C02: approve OAuth primary/PAT secondary, provider choice gated by AC01; OD-C03: approve per-connection expiry, audit retention and rate/size targets; OD-C04: approve no new multi-account architecture; OD-C05: approve rollout target and separate downstream sync after gates. All five decisions approved by the owner; see [ratification and handoff](06-owner-ratification-and-handoff.md). No assumption of runtime consent.
 
 ## Test matrix
 Unit: strict tool schemas, field projections, aggregation/timezone/cursor, scope policy. PG: owner joins/foreign IDs, connection lifecycle and race, distributed limit, audit failure, migrations and backup/restore. Protocol: discovery, invalid token/PKCE/issuer/audience, negotiated capabilities, client compatibility, body bounds and cache. Browser: create/revoke, consent scope, single reveal, keyboard, bilingual layout; existing Today/Focus/Study Log regression. Load: synthetic 365-day history, record p50/p95/p99 and cold start separately, concurrency across instances; compare against PRD. No production DB in any test; use established isolated harness, synthetic owner and explicit egress guard. Required lint/typecheck/unit/PG/build/smoke/perf/QA isolation and relevant browser tests plus hosted checks; report exact head, environment, commands, results, limitations. No invented measurements.

@@ -24,7 +24,7 @@ start here, then follow the links.
 
 ## Design and decisions
 
-- [Ascent Connect — external personal intelligence RFC (proposed)](ascent-connect/README.md): read-only MCP, scoped consent, security, contracts and gated delivery.
+- [Ascent Connect — external personal intelligence RFC (product decisions approved; implementation on hold)](ascent-connect/README.md): read-only MCP, scoped consent, security, contracts and gated delivery.
 
 - [Agentic Ascent — RFC-001 (proposed)](agentic-ascent/README.md): product/UX, architecture, tool contracts and gated delivery roadmap; Persian executive summary.
 

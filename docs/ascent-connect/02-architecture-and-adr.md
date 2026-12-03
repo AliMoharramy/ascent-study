@@ -1,6 +1,6 @@
 # 02 — Architecture and decision record (ADR-AC-001)
 
-Status: proposed, pending owner ratification and AC01 spike.
+Status: architectural direction ratified 2026-12-03; implementation details and provider/SDK selection pending AC01 spike. Implementation on hold.
 
 ## Decision
 Use a modular monolith, remote MCP over Streamable HTTP, stateless request handling when supported by pinned protocol/client versions, OAuth 2.1 authorization-code + PKCE S256 as primary and scoped PAT as secondary. Keep gateway transport separate from typed owner-context service. Use existing Next.js Node runtime and PostgreSQL; no separate vector database, agent harness or service unless spike proves necessary.
