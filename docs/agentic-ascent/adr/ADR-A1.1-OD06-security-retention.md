@@ -1,0 +1,92 @@
+# ADR-A1.1 — Sensitive-field protection and lifecycle
+
+**Status:** Proposed; owner acceptance required before any affected persistence schema, migration, retention job or restore path is implemented. **OD06 remains an active design gate.**
+**Scope:** Agent conversation/action persistence planned by A0.2. This ADR does not authorize provider calls, runtime grants, production migration, deployment or merge.
+**Design baseline:** Approved A0.2 HEAD `ce60d50164cd40aafbb589289332b93b69209f7b`; current upstream `main` verified at `5957761e035146c7cdbc018e3ead5e96b15b176f`.
+
+## Decision summary
+
+Use versioned application-layer authenticated encryption for every persisted user-content field. The recommended envelope uses AES-256-GCM with a fresh 96-bit nonce and 128-bit tag for each encryption. Generate a random per-envelope data-encryption key (DEK), and wrap it with a versioned key-encryption key (KEK) supplied by an explicitly configured key-protection adapter. Store the algorithm/envelope version, KEK version, wrapped DEK, nonce, ciphertext and tag. Do not select a production KMS, key file, hosted service or custody vendor in this ADR; the owner must approve custody for each deployment type.
+
+Bind the authenticated envelope to a canonical associated-data tuple containing application, table, column, envelope/schema version, authenticated owner ID, immutable record ID, content kind and action/schema version where relevant. Changing a field, owner, row or version must make decryption fail. Derive owner IDs only from authenticated server context; do not accept them from model output or request payloads.
+
+The current A1.1 work keeps hashes and payloads in memory only. If persisted later, canonical action hashes, approval summary hashes and low-entropy content fingerprints must be protected as content. Use the immutable operation key for lookup. If the original protected payload has already expired, treat reuse of its operation key as a conflict and require a new action ID; never redispatch because a comparison value was purged.
+
+## Protected-field classification
+
+| Data | Classification | Proposed handling |
+|---|---|---|
+| User and assistant conversation bodies, user-visible titles, current-message text and retained context | Content-bearing | Encrypt with the field envelope. Do not persist hidden reasoning, unbounded provider traces or raw model JSON. |
+| Validated action inputs, free-text notes, clarification answers, model-derived values, retained tool output, receipt summaries and export content | Content-bearing | Encrypt with the field envelope. Keep clarification answers foreground-only in A1.1; a future persisted answer follows its linked action’s retention and encryption rules. |
+| Canonical action hashes, presented-summary hashes, request fingerprints and any digest derived from user content | Content-derived and sensitive | Do not write plaintext digests. Keep in memory or inside the encrypted envelope; compare by decrypting the retained action record. |
+| Owner ID, record IDs, tool/category IDs, operation key, status, timestamps, policy/schema versions, target/event references, permission scope and lease generation | Sensitive metadata | Keep to the minimum needed for owner filtering, uniqueness, reconciliation and audit. Enforce owner-composite references and never send these fields to a provider or generic logs. |
+| Passwords, session cookies, API keys, access tokens, provider credentials and key material | Secret | Exclude from Agent payloads, telemetry and Agent tables. Keep in existing secret/session stores; never copy DEKs or KEKs into normal application rows. |
+
+Ciphertext size and input length must be bounded before encryption. Database access controls and owner-composite foreign keys remain required; encryption does not replace authorization or query scoping.
+
+## Encryption and key lifecycle
+
+1. A server-owned writer validates the typed contract and obtains the owner from the authenticated session. It generates a random DEK and nonce using the platform cryptographic random source, encrypts the field with AES-256-GCM, and wraps the DEK through the configured KEK adapter. Never fall back to plaintext or a key stored in the same database.
+2. The AAD tuple is encoded using a versioned, unambiguous canonical encoding. Reads reconstruct it from trusted row identity and authenticated owner context before decryption. Wrong owner, wrong table/column, wrong record, altered metadata, missing key, invalid tag or unsupported envelope version fails closed and emits only a content-free error code.
+3. Keep KEK version identifiers with wrapped DEKs. Normal KEK rotation rewraps DEKs without changing content; retain old KEK versions until every live row and retained backup that needs them has been rewrapped or expired. A suspected DEK compromise requires fresh DEKs and re-encryption of affected content, not only KEK rewrapping.
+4. Recovery requires the owner-approved key custodian’s documented recovery path and an isolated restore rehearsal with historical key versions. Lost keys make affected content unavailable; there is no recovery from a database copy alone. Recovery access and key operations are separately audited without logging key bytes or content.
+5. Record deletion removes ciphertext and its wrapped DEK from the primary store. Crypto-erasure is not claimed until deletion markers have been applied to every restorable backup and no retained copy of the wrapped DEK remains. An independent, access-controlled deletion-marker ledger must be selected and tested before account-level deletion can promise backup propagation.
+
+Do not reuse `OFFSITE_KEY` or the database-resident fallback key used by the existing extras/capsule feature. Existing backup encryption protects backup files; it is a separate key purpose and does not satisfy field encryption or Agent key custody.
+
+## Retention proposal
+
+OD06 ratifies 90-day conversation history and one-year receipt metadata. Those are product retention ceilings, not a legal sufficiency finding.
+
+| Record | Proposed lifecycle | Owner decision still needed |
+|---|---|---|
+| Conversation messages and user-visible title | Delete encrypted content 90 days after message creation; support earlier user deletion. Do not extend retention because a conversation is active. | Confirm creation time is the retention anchor and whether assistant responses share the same expiry. |
+| Action payload, linked clarification answer and referenced user-derived output | Keep encrypted content only while needed for a nonterminal action, then at most 90 days after terminal outcome. An unresolved dispatch may retain the minimum protected reconciliation payload until resolved; it must not be retried automatically. | Confirm the terminal-state anchor and maximum handling for long-lived `outcome_unknown` actions. |
+| Permission history | Keep the current active grant and append-only grant/revocation metadata. Proposed deletion: one year after expiry/revocation, with no free-text reason. | Approve the proposed duration and whether any compact audit record survives longer. |
+| Receipt | Retain one year of minimal metadata: owner-scoped action/operation identifiers, tool, authoritative status, event/entity references and timestamps. Do not retain free-text `safeSummary` in this metadata row. | Confirm exact references and whether a keyed operation-key tombstone must survive the receipt window to prevent a delayed replay. The proposal is to keep an opaque tombstone until account deletion and reject reuse after payload expiry. |
+| Foreground question | Keep transient in current process/client state only for A1.1. No durable question or answer table is created by this work. | Any later durable clarification feature needs its own retention decision before persistence. |
+
+Expiry workers must process bounded owner-scoped batches, be idempotent, record content-free results, and delete or shred envelopes without putting plaintext in job payloads. If a data deletion races with an in-flight dispatch, stop before dispatch when possible; after dispatch begins, reconcile using the original operation key and retain only the minimum protected data needed to establish the outcome.
+
+## Export, deletion, redaction and backup lifecycle
+
+- An authenticated export decrypts only the requesting owner’s records and streams a documented, versioned user-readable format. Do not send an export to a model/provider or place plaintext in a shared temporary directory, application log or backup job. Export access is rate-limited and audited without content.
+- User-requested conversation deletion immediately removes it from normal reads and schedules envelope/key-wrapper deletion. If an action is already dispatching or outcome-unknown, preserve only the minimum protected reconciliation material until its outcome is known, then apply the remaining deletion. Account deletion blocks new Agent work, removes primary content and permissions, and publishes deletion markers before any backup can be restored.
+- Redaction replaces the content envelope with a redacted state and removes its wrapped DEK. Keep only the approved minimal receipt/idempotency metadata. Never use a redaction marker to imply that an older backup has been scrubbed.
+- Existing source evidence shows offsite snapshots are encrypted and read back for validation, with pruning capped at 30 snapshots. That cap is by count, not by age. Proposed Agent backup policy: at most 30 snapshots and no snapshot older than 35 days, whichever limit is reached first; the owner must approve the age limit and the restoration window. The existing `OFFSITE_KEY` remains a separate backup key and must be recoverable independently from Agent KEKs.
+- Every restore must run in isolation: provision the required key versions, validate envelope tags/AAD and database checks, apply deletion markers from the independent ledger, expire over-age content, then perform owner-isolation and reconciliation checks before serving traffic. Keep old KEKs until the last authorized backup that references them expires. If the deletion-marker ledger or required keys are unavailable, fail closed and do not serve restored Agent content.
+
+## Migration and recovery strategy
+
+After the owner accepts the decisions below, add only additive `agent_*` tables from the A0.2 logical schema. Content-bearing columns store versioned envelopes from first write; there is no plaintext backfill because Agent persistence is not enabled. Use strict payload bounds, owner-composite foreign keys, unique owner/operation keys, explicit state constraints and only owner/status/lease indexes. Do not change existing domain records or event ledgers, which remain authoritative.
+
+Use the existing explicit PostgreSQL migration command and journal/checksum mechanism; migrations do not run in request paths. Rehearse on a verified disposable PostgreSQL instance with synthetic data. Test new write/read, tamper rejection, wrong-owner AAD rejection, missing/old key handling, rotation, deletion markers, backup restore, retention and same-key replay/conflict behavior. Keep the Agent feature flags off. Once encrypted data exists, rollback by disabling code and applying a forward correction; do not drop populated Agent tables or silently decrypt into a plaintext compatibility column.
+
+The A1.3 domain adapter must continue to use the A0.2 `withUserTransaction` owner boundary so grant revocation and dispatch serialize. The adapter commits the domain operation, operation key, action state and authoritative receipt together. A transaction timeout or stale lease after dispatch is `outcome_unknown`; reconciliation uses the original key and never starts a second write.
+
+## Threat model and limits
+
+| Threat | Control | Residual risk |
+|---|---|---|
+| Database or backup reader without KEK access | Per-field AEAD, wrapped DEKs, minimal metadata, separately held KEKs | Owner IDs, timing, statuses, tool IDs and access patterns remain visible unless a later design encrypts them too. |
+| Ciphertext moved across owners, columns or records | AAD binds application, owner, table, column, record and schema/action version; composite owner FKs | An authorized application process can still decrypt data it is permitted to read. |
+| Database tampering or partial ciphertext corruption | GCM authentication; fail closed on invalid tag/AAD and missing key | Availability can be lost; recover from validated backups and key custody, not by skipping verification. |
+| Stale worker or grant revoked during dispatch | Monotonic fencing and the same owner-transaction lock for dispatch/revocation | Requires the eventual persistence and adapter implementation; current A1.1 code does not provide atomic durable admission. |
+| Logs, exports or provider context leak | Content-free audit schema, typed allowlisted payload, separate per-category provider grants, streamed export | Application memory, endpoint security, provider terms and user-authorized export remain in scope for later review. |
+| Old backup restores deleted content | Independent deletion markers, bounded backup age, restore-before-serve procedure and key-version retention | Deletion is not complete across backups until marker storage and restore rehearsal are approved and pass. |
+| Compromised application process or KEK custodian | Separate key custody, restricted decrypt access, key audit and rotation procedure | Application-layer encryption does not protect against a live process or custodian authorized to decrypt. |
+
+No legal, privacy-regulatory or provider-retention assessment is made here. A provider/model, Agent spend budget, consent copy and actual runtime grants remain separate A0.2/A1 gates.
+
+## Owner decisions required to close OD06
+
+Before any affected content-bearing schema or migration, the owner must accept or amend each item below in a recorded decision:
+
+1. The protected-field matrix, including whether titles, action notes/answers, tool output, summary hashes and action fingerprints are protected as content.
+2. The AES-256-GCM envelope, AAD tuple, per-envelope DEK model and fail-closed behavior, plus the key-protection adapter and approved KEK custody for local/self-hosted and hosted deployments. This proposal deliberately names no production KMS/vendor.
+3. KEK/DEK rotation cadence, historical key lifetime, recovery custodians and tests, compromise response, record-level crypto-erasure and the independent deletion-marker ledger.
+4. Retention anchors and exception behavior for 90-day conversation/action content, unresolved outcomes, one-year receipt metadata, permission history, operation-key tombstones and clarification answers.
+5. Export format/access, immediate versus deferred deletion for in-flight work, redaction semantics and account-deletion completion criteria.
+6. Backup age and count (proposed 35 days/30 snapshots), backup-key custody, restore window, deletion propagation and the exact restore validation gate.
+
+**Gate result:** `BLOCKED — OD06 TECHNICAL DESIGN`. This ADR is implementation-ready as a proposed design, but it does not substitute for the owner decisions above. Until acceptance is recorded, do not add Agent content tables, encryption/key-provider code, retention jobs, content-bearing migrations or production data handling. Non-sensitive typed contracts, in-memory state/policy logic, content-free telemetry and documentation may proceed independently.
