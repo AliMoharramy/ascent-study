@@ -999,6 +999,225 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
   createdAt: ts("created_at").notNull(),
 });
 
+// ── 0011 Agent durable encrypted foundation (all user content is an envelope string) ──
+export const agentConversations = pgTable("agent_conversations", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  titleEnvelope: text("title_envelope"),
+  status: text("status").notNull(),
+  schemaVersion: integer("schema_version").notNull(),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+  expiresAt: ts("expires_at").notNull(),
+});
+
+export const agentMessages = pgTable("agent_messages", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  conversationId: text("conversation_id").notNull(),
+  runId: text("run_id"),
+  role: text("role").notNull(),
+  contentEnvelope: text("content_envelope").notNull(),
+  contentFingerprintEnvelope: text("content_fingerprint_envelope"),
+  createdAt: ts("created_at").notNull(),
+  expiresAt: ts("expires_at").notNull(),
+  redactedAt: ts("redacted_at"),
+});
+
+export const agentRuns = pgTable("agent_runs", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  conversationId: text("conversation_id").notNull(),
+  parentRunId: text("parent_run_id"),
+  clientRequestId: text("client_request_id").notNull(),
+  requestFingerprintEnvelope: text("request_fingerprint_envelope"),
+  status: text("status").notNull(),
+  intentVersion: text("intent_version").notNull(),
+  catalogVersion: text("catalog_version").notNull(),
+  provider: text("provider"),
+  model: text("model"),
+  plannerRequestCount: integer("planner_request_count").notNull(),
+  readResolutionCount: integer("read_resolution_count").notNull(),
+  writeActionCount: integer("write_action_count").notNull(),
+  leaseGeneration: integer("lease_generation").notNull(),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+  terminalAt: ts("terminal_at"),
+  failureCode: text("failure_code"),
+  budgetState: text("budget_state").notNull(),
+  schemaVersion: integer("schema_version").notNull(),
+});
+
+export const agentRunAdmission = pgTable("agent_run_admission", {
+  userId: text("user_id").primaryKey(),
+  runId: text("run_id").notNull(),
+  leaseGeneration: integer("lease_generation").notNull(),
+  leaseTokenHash: text("lease_token_hash"),
+  leaseExpiresAt: ts("lease_expires_at"),
+  updatedAt: ts("updated_at").notNull(),
+});
+
+export const agentRunSteps = pgTable("agent_run_steps", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  runId: text("run_id").notNull(),
+  stepIndex: integer("step_index").notNull(),
+  kind: text("kind").notNull(),
+  status: text("status").notNull(),
+  toolId: text("tool_id"),
+  inputFingerprintEnvelope: text("input_fingerprint_envelope"),
+  outputFingerprintEnvelope: text("output_fingerprint_envelope"),
+  safeOutputRef: text("safe_output_ref"),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+  failureCode: text("failure_code"),
+});
+
+export const agentActions = pgTable("agent_actions", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  runId: text("run_id").notNull(),
+  toolId: text("tool_id").notNull(),
+  catalogVersion: text("catalog_version").notNull(),
+  payloadSchemaVersion: integer("payload_schema_version").notNull(),
+  payloadEnvelope: text("payload_envelope"),
+  payloadFingerprintEnvelope: text("payload_fingerprint_envelope"),
+  targetRefs: text("target_refs").notNull(),
+  expectedRevisions: text("expected_revisions").notNull(),
+  risk: text("risk").notNull(),
+  status: text("status").notNull(),
+  operationKey: text("operation_key").notNull(),
+  approvalId: text("approval_id"),
+  presentationId: text("presentation_id"),
+  previewEnvelope: text("preview_envelope"),
+  presentedSummaryHashEnvelope: text("presented_summary_hash_envelope"),
+  presentedAt: ts("presented_at"),
+  previewExpiresAt: ts("preview_expires_at"),
+  expiresAt: ts("expires_at").notNull(),
+  dispatchGeneration: integer("dispatch_generation"),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+  terminalAt: ts("terminal_at"),
+  redactedAt: ts("redacted_at"),
+  unknownSince: ts("unknown_since"),
+  manualEscalatedAt: ts("manual_escalated_at"),
+  failureCode: text("failure_code"),
+});
+
+export const agentActionDependencies = pgTable("agent_action_dependencies", {
+  userId: text("user_id").notNull(),
+  runId: text("run_id").notNull(),
+  actionId: text("action_id").notNull(),
+  dependsOnActionId: text("depends_on_action_id").notNull(),
+  ordinal: integer("ordinal").notNull(),
+  dependencyKind: text("dependency_kind").notNull(),
+  createdAt: ts("created_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.actionId, t.dependsOnActionId] })]);
+
+export const agentActionReceipts = pgTable("agent_action_receipts", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  actionId: text("action_id").notNull(),
+  operationKey: text("operation_key").notNull(),
+  domainEventId: text("domain_event_id"),
+  domainEntityType: text("domain_entity_type"),
+  domainEntityId: text("domain_entity_id"),
+  outcome: text("outcome").notNull(),
+  receiptVersion: integer("receipt_version").notNull(),
+  safeSummaryEnvelope: text("safe_summary_envelope"),
+  summaryRedactedAt: ts("summary_redacted_at"),
+  createdAt: ts("created_at").notNull(),
+  committedAt: ts("committed_at"),
+  expiresAt: ts("expires_at").notNull(),
+});
+
+export const agentPermissions = pgTable("agent_permissions", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  permissionKind: text("permission_kind").notNull(),
+  scope: text("scope").notNull(),
+  purpose: text("purpose").notNull(),
+  providerScope: text("provider_scope").notNull(),
+  status: text("status").notNull(),
+  grantVersion: integer("grant_version").notNull(),
+  grantedAt: ts("granted_at").notNull(),
+  revokedAt: ts("revoked_at"),
+  expiresAt: ts("expires_at"),
+  source: text("source").notNull(),
+  policyVersion: text("policy_version").notNull(),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+});
+
+export const agentApprovals = pgTable("agent_approvals", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  actionId: text("action_id").notNull(),
+  actionFingerprintEnvelope: text("action_fingerprint_envelope"),
+  targetRefs: text("target_refs").notNull(),
+  expectedRevisions: text("expected_revisions").notNull(),
+  risk: text("risk").notNull(),
+  decision: text("decision").notNull(),
+  source: text("source").notNull(),
+  permissionId: text("permission_id"),
+  permissionGrantVersion: integer("permission_grant_version"),
+  policyVersion: text("policy_version").notNull(),
+  presentationId: text("presentation_id").notNull(),
+  presentedSummaryHashEnvelope: text("presented_summary_hash_envelope"),
+  redactedAt: ts("redacted_at"),
+  fieldSet: text("field_set").notNull(),
+  dataCategories: text("data_categories").notNull(),
+  decidedAt: ts("decided_at").notNull(),
+  expiresAt: ts("expires_at").notNull(),
+  createdAt: ts("created_at").notNull(),
+});
+
+export const agentQuestions = pgTable("agent_questions", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  runId: text("run_id").notNull(),
+  actionId: text("action_id"),
+  questionKind: text("question_kind").notNull(),
+  fieldPath: text("field_path").notNull(),
+  promptKey: text("prompt_key").notNull(),
+  choicesEnvelope: text("choices_envelope"),
+  status: text("status").notNull(),
+  sourceMessageId: text("source_message_id"),
+  createdAt: ts("created_at").notNull(),
+  answeredAt: ts("answered_at"),
+  expiresAt: ts("expires_at").notNull(),
+});
+
+export const agentSettings = pgTable("agent_settings", {
+  userId: text("user_id").primaryKey(),
+  mode: text("mode").notNull(),
+  timezone: text("timezone").notNull(),
+  dailyQuestionCap: integer("daily_question_cap").notNull(),
+  dailyProactiveCap: integer("daily_proactive_cap").notNull(),
+  settingsVersion: integer("settings_version").notNull(),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+});
+
+export const agentOperationTombstones = pgTable("agent_operation_tombstones", {
+  userId: text("user_id").notNull(),
+  operationKey: text("operation_key").notNull(),
+  actionId: text("action_id").notNull(),
+  reason: text("reason").notNull(),
+  createdAt: ts("created_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.userId, t.operationKey] })]);
+
+export const agentKeyAudit = pgTable("agent_key_audit", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  recordId: text("record_id").notNull(),
+  operation: text("operation").notNull(),
+  fromKeyVersion: text("from_key_version"),
+  toKeyVersion: text("to_key_version"),
+  occurredAt: ts("occurred_at").notNull(),
+  outcome: text("outcome").notNull(),
+});
+
 /** Every table, keyed by its SQL name (used by the schema/DDL parity test). */
 export const pgTables = {
   users,
@@ -1074,4 +1293,18 @@ export const pgTables = {
   boss_rushes: bossRushes,
   experiments,
   push_subscriptions: pushSubscriptions,
+  agent_conversations: agentConversations,
+  agent_messages: agentMessages,
+  agent_runs: agentRuns,
+  agent_run_admission: agentRunAdmission,
+  agent_run_steps: agentRunSteps,
+  agent_actions: agentActions,
+  agent_action_dependencies: agentActionDependencies,
+  agent_action_receipts: agentActionReceipts,
+  agent_permissions: agentPermissions,
+  agent_approvals: agentApprovals,
+  agent_questions: agentQuestions,
+  agent_settings: agentSettings,
+  agent_operation_tombstones: agentOperationTombstones,
+  agent_key_audit: agentKeyAudit,
 } as const;

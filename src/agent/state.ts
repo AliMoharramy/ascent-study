@@ -1,7 +1,3 @@
-import {
-  committedActionReceiptV1Schema,
-  type CommittedActionReceiptV1,
-} from "@/agent/contracts/v1";
 
 export const runStatesV1 = [
   "queued",
@@ -34,9 +30,9 @@ export const questionStatesV1 = ["open", "answered", "expired", "cancelled"] as 
 export type QuestionStateV1 = (typeof questionStatesV1)[number];
 
 const runTransitions: Record<RunStateV1, readonly RunStateV1[]> = {
-  queued: ["running"],
+  queued: ["running", "cancelled"],
   running: ["awaiting_user", "partially_completed", "completed", "failed", "cancelled", "outcome_unknown"],
-  awaiting_user: [],
+  awaiting_user: ["partially_completed", "completed", "failed", "cancelled", "outcome_unknown"],
   partially_completed: [],
   completed: [],
   failed: [],
@@ -171,56 +167,4 @@ export interface UnknownActionIdentityV1 {
   operationKey: string;
   actionHash: string;
   status: "outcome_unknown";
-}
-
-export type ReconciliationEvidenceV1 =
-  | {
-      source: "domain_operation_key_lookup";
-      outcome: "committed";
-      receipt: CommittedActionReceiptV1;
-    }
-  | {
-      source: "domain_operation_key_lookup";
-      outcome: "not_committed";
-      ownerId: string;
-      actionId: string;
-      operationKey: string;
-      actionHash: string;
-    };
-
-export type ReconciliationResultV1 =
-  | { actionState: "reconciled_committed"; receipt: CommittedActionReceiptV1 }
-  | { actionState: "reconciled_failed"; receipt: null };
-
-/** Reconciliation is identity-bound and never returns an action to dispatchable state. */
-export function reconcileUnknownActionV1(
-  action: UnknownActionIdentityV1,
-  evidence: ReconciliationEvidenceV1,
-): ReconciliationResultV1 {
-  if (action.status !== "outcome_unknown") {
-    throw new InvalidAgentStateTransitionError("action", action.status, "reconciled");
-  }
-
-  if (evidence.outcome === "committed") {
-    const receipt = committedActionReceiptV1Schema.parse(evidence.receipt);
-    if (
-      receipt.ownerId !== action.ownerId ||
-      receipt.actionId !== action.actionId ||
-      receipt.operationKey !== action.operationKey ||
-      receipt.actionHash !== action.actionHash
-    ) {
-      throw new Error("Reconciliation receipt does not match the unknown action identity");
-    }
-    return { actionState: "reconciled_committed", receipt: { ...receipt, status: "reconciled_committed" } };
-  }
-
-  if (
-    evidence.ownerId !== action.ownerId ||
-    evidence.actionId !== action.actionId ||
-    evidence.operationKey !== action.operationKey ||
-    evidence.actionHash !== action.actionHash
-  ) {
-    throw new Error("Negative reconciliation evidence does not match the unknown action identity");
-  }
-  return { actionState: "reconciled_failed", receipt: null };
 }

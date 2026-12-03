@@ -3,14 +3,17 @@ import {
   agentPlanV1Schema,
   agentApprovalV1Schema,
   agentPermissionV1Schema,
+  authoritativeActionPresentationV1Schema,
+  utcDateTimeV1Schema,
   actionToolIdV1Schema,
   type AgentApprovalV1,
   type AgentPermissionV1,
+  type AuthoritativeActionPresentationV1,
   type AgentPlanV1,
   type AgentDataCategoryV1,
   type ValidatedExecutionCommandV1,
 } from "@/agent/contracts/v1";
-import { canonicalJsonV1, hasCanonicalCommandIdentityV1 } from "@/agent/identity";
+import { canonicalJsonV1, canonicalPayloadHashV1, hasCanonicalCommandIdentityV1 } from "@/agent/identity";
 
 export const agentFeatureDefaultsV1 = {
   enabled: false,
@@ -91,7 +94,11 @@ export type PolicyDecisionCodeV1 =
   | "permission_missing"
   | "permission_revoked"
   | "permission_expired"
+  | "permission_not_yet_valid"
   | "permission_scope_mismatch"
+  | "permission_time_invalid"
+  | "stale_policy"
+  | "stale_grant"
   | "advisor_only"
   | "unsupported_action"
   | "action_not_available_in_a1_1"
@@ -114,18 +121,27 @@ function permissionDecision(
     purpose: string;
     providerScope: string;
     now: string;
+    policyVersion: string;
+    grantVersion?: number;
   },
 ): PolicyDecisionV1 {
   if (!permission) return { allowed: false, code: "permission_missing" };
   const parsed = agentPermissionV1Schema.safeParse(permission);
   if (!parsed.success) return { allowed: false, code: "permission_missing" };
+  if (!utcDateTimeV1Schema.safeParse(expected.now).success || !Number.isFinite(Date.parse(expected.now))) {
+    return { allowed: false, code: "permission_time_invalid" };
+  }
   if (parsed.data.ownerId !== expected.ownerId) return { allowed: false, code: "permission_scope_mismatch" };
+  const now = Date.parse(expected.now);
+  if (Date.parse(parsed.data.grantedAt) > now) return { allowed: false, code: "permission_not_yet_valid" };
   if (parsed.data.status !== "granted" || parsed.data.revokedAt !== null) {
     return { allowed: false, code: "permission_revoked" };
   }
-  if (parsed.data.expiresAt !== null && Date.parse(parsed.data.expiresAt) <= Date.parse(expected.now)) {
+  if (parsed.data.expiresAt !== null && Date.parse(parsed.data.expiresAt) <= now) {
     return { allowed: false, code: "permission_expired" };
   }
+  if (parsed.data.policyVersion !== expected.policyVersion) return { allowed: false, code: "stale_policy" };
+  if (expected.grantVersion !== undefined && parsed.data.grantVersion !== expected.grantVersion) return { allowed: false, code: "stale_grant" };
   if (
     parsed.data.permissionKind !== expected.kind ||
     parsed.data.scope !== expected.scope ||
@@ -148,6 +164,7 @@ export function evaluateProviderSharingV1(input: {
   categoryPermissions: Partial<Record<AgentDataCategoryV1, AgentPermissionV1>>;
   requiredCategories: readonly AgentDataCategoryV1[];
   now: string;
+  policyVersion: string;
 }): PolicyDecisionV1 {
   if (input.disableAll) return { allowed: false, code: "global_kill_switch" };
   if (!input.enabled) return { allowed: false, code: "agent_disabled" };
@@ -160,6 +177,7 @@ export function evaluateProviderSharingV1(input: {
     purpose: input.purpose,
     providerScope: input.provider,
     now: input.now,
+    policyVersion: input.policyVersion,
   });
   if (!messageDecision.allowed) {
     return { allowed: false, code: messageDecision.code === "permission_missing" ? "current_message_consent_required" : messageDecision.code };
@@ -174,6 +192,7 @@ export function evaluateProviderSharingV1(input: {
       purpose: input.purpose,
       providerScope: input.provider,
       now: input.now,
+      policyVersion: input.policyVersion,
     });
     if (!decision.allowed) {
       return {
@@ -192,6 +211,8 @@ export function evaluateManagedExecutionGrantV1(input: {
   toolId: string;
   permission: AgentPermissionV1 | null;
   now: string;
+  policyVersion: string;
+  grantVersion?: number;
 }): PolicyDecisionV1 {
   const risk = staticActionRiskV1(input.toolId);
   if (!risk) return { allowed: false, code: "unsupported_action" };
@@ -204,6 +225,83 @@ export function evaluateManagedExecutionGrantV1(input: {
     purpose: "execute_action",
     providerScope: "local",
     now: input.now,
+    policyVersion: input.policyVersion,
+    grantVersion: input.grantVersion,
+  });
+}
+
+/** Compare the evidence captured when an action was authorized with the permission row currently stored by the server. */
+export function validateCurrentPermissionV1(input: {
+  authorized: AgentPermissionV1;
+  current: AgentPermissionV1 | null;
+  expectedPolicyVersion: string;
+  now: string;
+}): PolicyDecisionV1 {
+  const authorized = agentPermissionV1Schema.safeParse(input.authorized);
+  const current = agentPermissionV1Schema.safeParse(input.current);
+  if (!authorized.success || !current.success) return { allowed: false, code: "permission_missing" };
+  const a = authorized.data;
+  const c = current.data;
+  if (!utcDateTimeV1Schema.safeParse(input.now).success || !Number.isFinite(Date.parse(input.now))) {
+    return { allowed: false, code: "permission_time_invalid" };
+  }
+  if (a.id !== c.id || a.ownerId !== c.ownerId || a.permissionKind !== c.permissionKind || a.scope !== c.scope || a.purpose !== c.purpose || a.providerScope !== c.providerScope) {
+    return { allowed: false, code: "permission_scope_mismatch" };
+  }
+  if (a.grantVersion !== c.grantVersion) return { allowed: false, code: "stale_grant" };
+  if (a.policyVersion !== c.policyVersion || c.policyVersion !== input.expectedPolicyVersion) return { allowed: false, code: "stale_policy" };
+  if (a.status !== c.status || a.grantedAt !== c.grantedAt || a.expiresAt !== c.expiresAt || a.revokedAt !== c.revokedAt) {
+    return { allowed: false, code: c.status === "revoked" ? "permission_revoked" : "stale_grant" };
+  }
+  return permissionDecision(c, {
+    ownerId: c.ownerId,
+    kind: c.permissionKind,
+    scope: c.scope,
+    purpose: c.purpose,
+    providerScope: c.providerScope,
+    now: input.now,
+    policyVersion: input.expectedPolicyVersion,
+    grantVersion: a.grantVersion,
+  });
+}
+
+/** The server creates this exact projection, persists it, and returns it for rendering; approval accepts only its ID. */
+export function createAuthoritativePresentationV1(input: {
+  presentationId: string;
+  command: ValidatedExecutionCommandV1;
+  summary: string;
+  presentedAt: string;
+  expiresAt: string;
+}): AuthoritativeActionPresentationV1 {
+  const command = input.command;
+  const risk = staticActionRiskV1(command.toolId);
+  if (!risk || !hasCanonicalCommandIdentityV1(command)) throw new Error("Cannot present an invalid action command");
+  const fieldSet = Object.keys(command.input).sort();
+  const dataCategories = actionDataCategoriesV1(command);
+  const permissionRef = command.authorization.permissionRef;
+  const permissionGrantVersion = command.authorization.permissionGrantVersion;
+  const bound = {
+    schemaVersion: 1 as const,
+    presentationId: input.presentationId,
+    ownerId: command.ownerId,
+    actionId: command.actionId,
+    actionHash: command.actionHash,
+    toolId: command.toolId,
+    targetRefs: command.targetRefs,
+    expectedRevisions: command.expectedRevisions,
+    risk: risk.risk,
+    fieldSet,
+    dataCategories,
+    policyVersion: command.authorization.policyVersion,
+    permissionRef,
+    permissionGrantVersion,
+    summary: input.summary,
+    presentedAt: input.presentedAt,
+    expiresAt: input.expiresAt,
+  };
+  return authoritativeActionPresentationV1Schema.parse({
+    ...bound,
+    summaryHash: canonicalPayloadHashV1(bound),
   });
 }
 
@@ -225,6 +323,8 @@ export function evaluateA1_1DispatchV1(input: {
 export function validateExactApprovalV1(input: {
   approval: AgentApprovalV1 | null;
   command: ValidatedExecutionCommandV1;
+  presentation: AuthoritativeActionPresentationV1 | null;
+  currentPermission: AgentPermissionV1 | null;
   policyVersion: string;
   now: string;
 }): PolicyDecisionV1 {
@@ -232,10 +332,13 @@ export function validateExactApprovalV1(input: {
   const parsed = agentApprovalV1Schema.safeParse(input.approval);
   if (!parsed.success) return { allowed: false, code: "approval_mismatch" };
   const approval = parsed.data;
+  const presentationParsed = authoritativeActionPresentationV1Schema.safeParse(input.presentation);
+  if (!presentationParsed.success) return { allowed: false, code: "approval_mismatch" };
+  const presentation = presentationParsed.data;
   if (approval.decision === "revoked") return { allowed: false, code: "approval_revoked" };
   if (approval.decision !== "approved") return { allowed: false, code: "approval_mismatch" };
+  if (!utcDateTimeV1Schema.safeParse(input.now).success || !Number.isFinite(Date.parse(input.now))) return { allowed: false, code: "permission_time_invalid" };
   const now = Date.parse(input.now);
-  if (!Number.isFinite(now)) return { allowed: false, code: "approval_mismatch" };
   if (Date.parse(approval.expiresAt) <= now || Date.parse(input.command.authorization.expiresAt) <= now) {
     return { allowed: false, code: "approval_expired" };
   }
@@ -252,11 +355,50 @@ export function validateExactApprovalV1(input: {
   const fields = Object.keys(input.command.input).sort();
   const categories = actionDataCategoriesV1(input.command);
   const risk = staticActionRiskV1(input.command.toolId);
+  const currentPermission = input.currentPermission ? agentPermissionV1Schema.safeParse(input.currentPermission) : null;
+  if (authorization.permissionRef === null && authorization.permissionGrantVersion !== null) return { allowed: false, code: "approval_mismatch" };
+  if (authorization.decisionSource === "managed_grant" && authorization.permissionRef === null) return { allowed: false, code: "permission_missing" };
+  if (authorization.permissionRef !== null) {
+    if (!currentPermission?.success || currentPermission.data.id !== authorization.permissionRef.id) return { allowed: false, code: "permission_missing" };
+    if (currentPermission.data.ownerId !== input.command.ownerId) return { allowed: false, code: "permission_scope_mismatch" };
+    if (currentPermission.data.grantVersion !== authorization.permissionGrantVersion || currentPermission.data.grantVersion !== approval.permissionGrantVersion) return { allowed: false, code: "stale_grant" };
+    if (currentPermission.data.policyVersion !== input.policyVersion) return { allowed: false, code: "stale_policy" };
+    if (
+      !risk || currentPermission.data.permissionKind !== "execution" || currentPermission.data.scope !== risk.requiredGrantScope ||
+      currentPermission.data.purpose !== "execute_action" || currentPermission.data.providerScope !== "local"
+    ) return { allowed: false, code: "permission_scope_mismatch" };
+    const permissionDecisionResult = validateCurrentPermissionV1({
+      authorized: currentPermission.data,
+      current: currentPermission.data,
+      expectedPolicyVersion: input.policyVersion,
+      now: input.now,
+    });
+    if (!permissionDecisionResult.allowed) return permissionDecisionResult;
+    if (authorization.permissionGrantVersion !== currentPermission.data.grantVersion) return { allowed: false, code: "stale_grant" };
+  }
 
-  const exactMatch =
+  const presentationExact =
+    presentation.presentationId === approval.presentationId &&
+    presentation.ownerId === input.command.ownerId &&
+    presentation.actionId === input.command.actionId &&
+    presentation.actionHash === input.command.actionHash &&
+    presentation.toolId === input.command.toolId &&
+    presentation.summaryHash === approval.presentedSummaryHash &&
+    presentation.policyVersion === input.policyVersion &&
+    presentation.expiresAt === approval.expiresAt &&
+    canonicalJsonV1(presentation.targetRefs) === canonicalJsonV1(input.command.targetRefs) &&
+    canonicalJsonV1(presentation.expectedRevisions) === canonicalJsonV1(input.command.expectedRevisions) &&
+    canonicalJsonV1(presentation.fieldSet) === canonicalJsonV1(fields) &&
+    canonicalJsonV1(presentation.dataCategories) === canonicalJsonV1(categories) &&
+    presentation.permissionRef?.id === authorization.permissionRef?.id &&
+    presentation.permissionGrantVersion === authorization.permissionGrantVersion;
+
+  const exactMatch = presentationExact &&
     approval.ownerId === input.command.ownerId &&
     approval.actionId === input.command.actionId &&
     approval.actionHash === input.command.actionHash &&
+    approval.presentationId === presentation.presentationId &&
+    approval.presentedSummaryHash === presentation.summaryHash &&
     approval.toolId === input.command.toolId &&
     approval.risk === risk?.risk &&
     canonicalJsonV1(approval.fieldSet) === canonicalJsonV1(fields) &&
@@ -268,6 +410,7 @@ export function validateExactApprovalV1(input: {
     approval.expiresAt === authorization.expiresAt &&
     approval.policyVersion === input.policyVersion &&
     approval.policyVersion === input.command.authorization.policyVersion &&
+    approval.permissionGrantVersion === input.command.authorization.permissionGrantVersion &&
     canonicalJsonV1(approval.targetRefs) === canonicalJsonV1(input.command.targetRefs) &&
     canonicalJsonV1(approval.expectedRevisions) === canonicalJsonV1(input.command.expectedRevisions);
   return exactMatch ? { allowed: true, code: "allowed" } : { allowed: false, code: "approval_mismatch" };

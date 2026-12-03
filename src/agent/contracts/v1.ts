@@ -287,7 +287,13 @@ const testLogInputV1Schema = z
     interleaved: z.boolean().optional(),
     note: z.string().max(500).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((input, context) => {
+    const total = input.correct + input.wrong + input.blank;
+    if (total < 1 || total > 1000) {
+      context.addIssue({ code: "custom", path: ["correct"], message: "Test log must contain between 1 and 1,000 questions" });
+    }
+  });
 
 const taskCreateInputV1Schema = z
   .object({ title: z.string().min(1).max(200) })
@@ -354,6 +360,7 @@ const managedGrantAuthorizationV1Schema = z
     approvalRef: z.null(),
     decisionSource: z.literal("managed_grant"),
     policyVersion: z.string().min(1).max(40),
+    permissionGrantVersion: z.number().int().positive(),
     decidedAt: utcDateTimeV1Schema,
     expiresAt: utcDateTimeV1Schema,
   })
@@ -366,6 +373,7 @@ const userConfirmationAuthorizationV1Schema = z
     approvalRef: agentApprovalRefV1Schema,
     decisionSource: z.literal("user_confirmation"),
     policyVersion: z.string().min(1).max(40),
+    permissionGrantVersion: z.number().int().positive().nullable(),
     decidedAt: utcDateTimeV1Schema,
     expiresAt: utcDateTimeV1Schema,
   })
@@ -378,7 +386,8 @@ export const serverAuthorizationEvidenceV1Schema = z.discriminatedUnion("decisio
 
 const commandEnvelope = {
   schemaVersion: z.literal(1),
-  actionId: boundedId,
+  // The domain event clientRequestId limit is 80; the `agent:v1:` prefix needs nine bytes.
+  actionId: z.string().min(1).max(71),
   ownerId: boundedId,
   operationKey: z.string().min(1).max(120),
   actionHash: digest,
@@ -425,6 +434,12 @@ export const validatedExecutionCommandV1Schema = z.discriminatedUnion("toolId", 
   const expiresAt = Date.parse(command.authorization.expiresAt);
   if (decidedAt > issuedAt || issuedAt >= expiresAt) {
     context.addIssue({ code: "custom", path: ["authorization"], message: "Authorization must be current when the command is issued" });
+  }
+  if (
+    command.authorization.decisionSource === "user_confirmation" &&
+    ((command.authorization.permissionRef === null) !== (command.authorization.permissionGrantVersion === null))
+  ) {
+    context.addIssue({ code: "custom", path: ["authorization"], message: "Permission reference and grant version must be present together" });
   }
 
   const refKey = (ref: { entityType: string; id: string }) => ref.entityType + ":" + ref.id;
@@ -581,7 +596,9 @@ export const agentApprovalV1Schema = z
     fieldSet: z.array(z.string().min(1).max(80)).max(32),
     dataCategories: z.array(agentDataCategoryV1Schema).max(12),
     policyVersion: z.string().min(1).max(40),
+    presentationId: boundedId,
     presentedSummaryHash: digest,
+    permissionGrantVersion: z.number().int().positive().nullable(),
     decidedAt: utcDateTimeV1Schema,
     expiresAt: utcDateTimeV1Schema,
   })
@@ -601,6 +618,27 @@ export const agentApprovalV1Schema = z
     }
   });
 
+export const authoritativeActionPresentationV1Schema = z.object({
+  schemaVersion: z.literal(1),
+  presentationId: boundedId,
+  ownerId: boundedId,
+  actionId: boundedId,
+  actionHash: digest,
+  toolId: actionToolIdV1Schema,
+  targetRefs: z.array(resolvedEntityRefV1Schema).max(8),
+  expectedRevisions: z.array(revisionBindingV1Schema).max(8),
+  risk: z.literal("R1"),
+  fieldSet: z.array(z.string().min(1).max(80)).max(32),
+  dataCategories: z.array(agentDataCategoryV1Schema).max(12),
+  policyVersion: z.string().min(1).max(40),
+  permissionRef: agentPermissionRefV1Schema.nullable(),
+  permissionGrantVersion: z.number().int().positive().nullable(),
+  summary: z.string().min(1).max(1200),
+  summaryHash: digest,
+  presentedAt: utcDateTimeV1Schema,
+  expiresAt: utcDateTimeV1Schema,
+}).strict();
+
 export type AgentPlanV1 = z.infer<typeof agentPlanV1Schema>;
 export type UntrustedModelProposalV1 = z.infer<typeof untrustedModelProposalV1Schema>;
 export type AgentReadRequestV1 = z.infer<typeof agentReadRequestV1Schema>;
@@ -613,4 +651,5 @@ export type CommittedActionReceiptV1 = z.infer<typeof committedActionReceiptV1Sc
 export type ActionExecutionResultV1 = z.infer<typeof actionExecutionResultV1Schema>;
 export type AgentPermissionV1 = z.infer<typeof agentPermissionV1Schema>;
 export type AgentApprovalV1 = z.infer<typeof agentApprovalV1Schema>;
+export type AuthoritativeActionPresentationV1 = z.infer<typeof authoritativeActionPresentationV1Schema>;
 export type AgentDataCategoryV1 = z.infer<typeof agentDataCategoryV1Schema>;

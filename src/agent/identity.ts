@@ -83,7 +83,7 @@ export function canonicalPayloadHashV1(value: CanonicalJson): string {
 }
 
 export const operationKeyForActionV1 = (actionId: string): string => {
-  const validId = z.string().min(1).max(80).parse(actionId);
+  const validId = z.string().min(1).max(71).parse(actionId);
   return "agent:v1:" + validId;
 };
 

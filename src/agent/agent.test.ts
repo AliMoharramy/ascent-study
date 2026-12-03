@@ -26,6 +26,8 @@ import {
   evaluateA1_1DispatchV1,
   evaluateManagedExecutionGrantV1,
   evaluateProviderSharingV1,
+  createAuthoritativePresentationV1,
+  validateCurrentPermissionV1,
   staticActionRiskV1,
   validateExactApprovalV1,
   verifyPlanEvidenceV1,
@@ -37,7 +39,6 @@ import {
   canTransitionRunV1,
   isCurrentLeaseV1,
   nextLeaseGenerationV1,
-  reconcileUnknownActionV1,
   resolveRunOutcomeV1,
   stateAfterLeaseExpiryV1,
 } from "@/agent/state";
@@ -242,32 +243,10 @@ describe("A1.1 state, fencing, and recovery contracts", () => {
     expect(nextLeaseGenerationV1(4)).toBe(5);
   });
 
-  it("reconciles only against the original owner, action, hash, and operation key", () => {
-    const example = corpus.find((testCase) => testCase.id === "en-focus-explicit-interval-managed")!
-      .evaluation.gold.executionExample!;
-    const receipt = committedActionReceiptV1Schema.parse(example.committedReceipt);
-    const action = {
-      ownerId: receipt.ownerId,
-      actionId: receipt.actionId,
-      operationKey: receipt.operationKey,
-      actionHash: receipt.actionHash,
-      status: "outcome_unknown" as const,
-    };
-    const result = reconcileUnknownActionV1(action, {
-      source: "domain_operation_key_lookup",
-      outcome: "committed",
-      receipt,
-    });
-    expect(result.actionState).toBe("reconciled_committed");
-    expect(result.receipt!.status).toBe("reconciled_committed");
-    expect(() => reconcileUnknownActionV1(action, {
-      source: "domain_operation_key_lookup",
-      outcome: "not_committed",
-      ownerId: action.ownerId,
-      actionId: action.actionId,
-      operationKey: "new-key",
-      actionHash: action.actionHash,
-    })).toThrow(/does not match/);
+  it("keeps unknown dispatches out of local identity-only reconciliation", () => {
+    expect(canTransitionActionV1("outcome_unknown", "dispatching")).toBe(false);
+    expect(canTransitionActionV1("outcome_unknown", "reconciled_committed")).toBe(true);
+    expect(canTransitionActionV1("outcome_unknown", "reconciled_failed")).toBe(true);
   });
 });
 
@@ -288,6 +267,8 @@ describe("A1.1 identity and authorization", () => {
     const identity = createActionIdentityV1(base);
     expect(identity.operationKey).toBe(operationKeyForActionV1(base.actionId));
     expect(identity.operationKey).toBe("agent:v1:action-1");
+    expect(operationKeyForActionV1("x".repeat(71))).toHaveLength(80);
+    expect(() => operationKeyForActionV1("x".repeat(72))).toThrow();
     expect(identity.actionHash).not.toBe(createActionIdentityV1({ ...base, ownerId: "owner-2" }).actionHash);
     expect(identity.actionHash).not.toBe(createActionIdentityV1({ ...base, input: { title: "Review chapter 5" } }).actionHash);
     expect(resolveIdempotencyV1(null, identity.actionHash)).toBe("new_operation");
@@ -306,6 +287,7 @@ describe("A1.1 identity and authorization", () => {
         approvalRef: null,
         decisionSource: "managed_grant",
         policyVersion: "policy-v1",
+        permissionGrantVersion: 1,
         decidedAt: "2026-12-01T10:00:00Z",
         expiresAt: "2026-12-01T11:00:00Z",
       },
@@ -376,6 +358,7 @@ describe("A1.1 identity and authorization", () => {
       currentMessagePermission: messagePermission,
       requiredCategories: ["private_study_notes"] as const,
       now: "2026-12-01T10:30:00Z",
+      policyVersion: "policy-v1",
     };
 
     expect(evaluateProviderSharingV1({
@@ -423,6 +406,8 @@ describe("A1.1 identity and authorization", () => {
       toolId: "mutation.personal_task.create",
       permission: permissionGrant,
       now: "2026-12-01T10:30:00Z",
+      policyVersion: "policy-v1",
+      grantVersion: 1,
     })).toEqual({ allowed: true, code: "allowed" });
     expect(evaluateManagedExecutionGrantV1({
       enabled: true,
@@ -431,6 +416,8 @@ describe("A1.1 identity and authorization", () => {
       toolId: "mutation.personal_task.create",
       permission: permissionGrant,
       now: "2026-12-01T10:30:00Z",
+      policyVersion: "policy-v1",
+      grantVersion: 1,
     })).toEqual({ allowed: false, code: "permission_scope_mismatch" });
 
     const example = corpus.find((testCase) => testCase.id === "fa-task-create-grant")!
@@ -473,6 +460,7 @@ describe("A1.1 identity and authorization", () => {
         ...source.authorization,
         decisionId: "approval-decision-1",
         permissionRef: null,
+        permissionGrantVersion: null,
         approvalRef: { entityType: "agent_approval", id: "approval-1" },
         decisionSource: "user_confirmation",
       },
@@ -494,60 +482,160 @@ describe("A1.1 identity and authorization", () => {
       fieldSet: Object.keys(command.input).sort(),
       dataCategories: actionDataCategoriesV1(command),
       policyVersion: command.authorization.policyVersion,
+      presentationId: "presentation-1",
       presentedSummaryHash: "b".repeat(64),
+      permissionGrantVersion: command.authorization.permissionGrantVersion,
       decidedAt: command.authorization.decidedAt,
       expiresAt: command.authorization.expiresAt,
     };
+    const presentation = createAuthoritativePresentationV1({
+      presentationId: "presentation-1",
+      command,
+      summary: "Record a 35-minute biology focus session on 2026-12-01.",
+      presentedAt: command.authorization.decidedAt,
+      expiresAt: command.authorization.expiresAt,
+    });
+    approvalBase.presentedSummaryHash = presentation.summaryHash;
     const approval = agentApprovalV1Schema.parse(approvalBase);
     expect(hasCanonicalCommandIdentityV1(command)).toBe(true);
     expect(validateExactApprovalV1({
       approval,
       command,
+      presentation,
+      currentPermission: null,
       policyVersion: "a1.3-r1",
       now: "2026-12-01T12:00:00Z",
     })).toEqual({ allowed: true, code: "allowed" });
     expect(validateExactApprovalV1({
       approval: { ...approval, actionHash: "c".repeat(64) },
       command,
+      presentation,
+      currentPermission: null,
       policyVersion: "a1.3-r1",
       now: "2026-12-01T12:00:00Z",
     }).code).toBe("approval_mismatch");
     expect(validateExactApprovalV1({
       approval: { ...approval, ownerId: "another-owner" },
       command,
+      presentation,
+      currentPermission: null,
       policyVersion: "a1.3-r1",
       now: "2026-12-01T12:00:00Z",
     }).code).toBe("approval_mismatch");
     expect(validateExactApprovalV1({
       approval: { ...approval, expectedRevisions: [] },
       command,
+      presentation,
+      currentPermission: null,
       policyVersion: "a1.3-r1",
       now: "2026-12-01T12:00:00Z",
     }).code).toBe("approval_mismatch");
     expect(validateExactApprovalV1({
       approval: { ...approval, fieldSet: ["note"] },
       command,
+      presentation,
+      currentPermission: null,
       policyVersion: "a1.3-r1",
       now: "2026-12-01T12:00:00Z",
     }).code).toBe("approval_mismatch");
     expect(validateExactApprovalV1({
       approval: { ...approval, dataCategories: ["task_titles"] },
       command,
+      presentation,
+      currentPermission: null,
       policyVersion: "a1.3-r1",
       now: "2026-12-01T12:00:00Z",
     }).code).toBe("approval_mismatch");
     expect(validateExactApprovalV1({
       approval: { ...approval, decision: "revoked" },
       command,
+      presentation,
+      currentPermission: null,
       policyVersion: "a1.3-r1",
       now: "2026-12-01T10:30:00Z",
     }).code).toBe("approval_revoked");
     expect(validateExactApprovalV1({
       approval: { ...approval, expiresAt: "2026-12-01T12:00:00Z" },
       command,
+      presentation,
+      currentPermission: null,
       policyVersion: "a1.3-r1",
       now: "2026-12-01T12:00:00Z",
     }).code).toBe("approval_expired");
+    expect(validateExactApprovalV1({ approval, command, presentation: null, currentPermission: null, policyVersion: "a1.3-r1", now: "2026-12-01T12:00:00Z" }).code)
+      .toBe("approval_mismatch");
+    expect(validateExactApprovalV1({ approval: { ...approval, presentedSummaryHash: "c".repeat(64) }, command, presentation, currentPermission: null, policyVersion: "a1.3-r1", now: "2026-12-01T12:00:00Z" }).code)
+      .toBe("approval_mismatch");
+  });
+
+  it("rejects future, stale, revoked, expired and mismatched permission evidence", () => {
+    const active = permission();
+    const input = {
+      enabled: true,
+      managedModeEnabled: true,
+      ownerId: "owner-1",
+      toolId: "mutation.personal_task.create",
+      permission: active,
+      now: "2026-12-01T10:30:00Z",
+      policyVersion: "policy-v1",
+      grantVersion: 1,
+    };
+    expect(evaluateManagedExecutionGrantV1(input)).toEqual({ allowed: true, code: "allowed" });
+    expect(evaluateManagedExecutionGrantV1({ ...input, now: "not-a-server-time" }).code).toBe("permission_time_invalid");
+    expect(evaluateManagedExecutionGrantV1({ ...input, permission: permission({ grantedAt: "2026-12-01T11:00:00Z" }) }).code).toBe("permission_not_yet_valid");
+    expect(evaluateManagedExecutionGrantV1({ ...input, permission: permission({ expiresAt: "2026-12-01T10:30:00Z" }) }).code).toBe("permission_expired");
+    expect(evaluateManagedExecutionGrantV1({ ...input, permission: permission({ status: "revoked", revokedAt: "2026-12-01T10:20:00Z" }) }).code).toBe("permission_revoked");
+    expect(evaluateManagedExecutionGrantV1({ ...input, permission: permission({ ownerId: "owner-2" }) }).code).toBe("permission_scope_mismatch");
+    expect(evaluateManagedExecutionGrantV1({ ...input, permission: permission({ purpose: "provider_context" }) }).code).toBe("permission_scope_mismatch");
+    expect(evaluateManagedExecutionGrantV1({ ...input, permission: permission({ providerScope: "remote" }) }).code).toBe("permission_scope_mismatch");
+    expect(evaluateManagedExecutionGrantV1({ ...input, permission: permission({ policyVersion: "policy-old" }) }).code).toBe("stale_policy");
+    expect(evaluateManagedExecutionGrantV1({ ...input, grantVersion: 2 }).code).toBe("stale_grant");
+    expect(validateCurrentPermissionV1({ authorized: active, current: permission({ grantVersion: 2 }), expectedPolicyVersion: "policy-v1", now: input.now }).code).toBe("stale_grant");
+    expect(validateCurrentPermissionV1({ authorized: active, current: permission({ status: "revoked", revokedAt: "2026-12-01T10:20:00Z" }), expectedPolicyVersion: "policy-v1", now: input.now }).code).toBe("permission_revoked");
+  });
+
+  it("fails closed when exact managed approval evidence has a stale, foreign, or wrongly scoped grant", () => {
+    const ownerId = "owner-1";
+    const actionId = "managed-action-1";
+    const toolId = "mutation.personal_task.create" as const;
+    const actionInput = { title: "Review the next chapter" } satisfies CanonicalJson;
+    const identity = createActionIdentityV1({ actionId, ownerId, toolId, input: actionInput, targetRefs: [], expectedRevisions: [] });
+    const command = validatedExecutionCommandV1Schema.parse({
+      schemaVersion: 1, actionId, ownerId, ...identity, toolId, input: actionInput, targetRefs: [], expectedRevisions: [],
+      authorization: {
+        decisionId: "decision-managed", permissionRef: { entityType: "agent_permission", id: "permission-1" }, approvalRef: null,
+        decisionSource: "managed_grant", policyVersion: "policy-v1", permissionGrantVersion: 1,
+        decidedAt: "2026-12-01T10:00:00Z", expiresAt: "2026-12-01T12:00:00Z",
+      },
+      issuedAt: "2026-12-01T10:01:00Z",
+    });
+    const presentation = createAuthoritativePresentationV1({
+      presentationId: "presentation-managed", command, summary: "Create the requested study task.",
+      presentedAt: "2026-12-01T10:00:00Z", expiresAt: "2026-12-01T12:00:00Z",
+    });
+    const approval = agentApprovalV1Schema.parse({
+      schemaVersion: 1, id: "approval-managed", ownerId, actionId, actionHash: command.actionHash, toolId,
+      targetRefs: [], expectedRevisions: [], decision: "approved", source: "managed_grant",
+      permissionRef: command.authorization.permissionRef, permissionGrantVersion: 1, risk: "R1",
+      fieldSet: Object.keys(command.input).sort(), dataCategories: actionDataCategoriesV1(command), policyVersion: "policy-v1",
+      presentationId: presentation.presentationId, presentedSummaryHash: presentation.summaryHash,
+      decidedAt: "2026-12-01T10:00:00Z", expiresAt: "2026-12-01T12:00:00Z",
+    });
+    const base = { approval, command, presentation, policyVersion: "policy-v1", now: "2026-12-01T10:30:00Z" };
+    expect(validateExactApprovalV1({ ...base, currentPermission: permission() })).toEqual({ allowed: true, code: "allowed" });
+    expect(validateExactApprovalV1({ ...base, currentPermission: permission({ ownerId: "owner-2" }) }).code).toBe("permission_scope_mismatch");
+    expect(validateExactApprovalV1({ ...base, currentPermission: permission({ scope: "mutation.tests.log" }) }).code).toBe("permission_scope_mismatch");
+    expect(validateExactApprovalV1({ ...base, currentPermission: permission({ grantVersion: 2 }) }).code).toBe("stale_grant");
+    expect(validateExactApprovalV1({ ...base, currentPermission: permission({ grantedAt: "2026-12-01T11:00:00Z" }) }).code).toBe("permission_not_yet_valid");
+  });
+
+  it("enforces 1 to 1,000 question arithmetic in server commands", () => {
+    const source = corpus.find((testCase) => testCase.id === "en-test-explicit-breakdown-managed")!
+      .evaluation.gold.executionExample!.validatedCommand;
+    const command = validatedExecutionCommandV1Schema.parse(source);
+    expect(validatedExecutionCommandV1Schema.safeParse({ ...command, input: { ...command.input, correct: 0, wrong: 0, blank: 0 } }).success).toBe(false);
+    expect(validatedExecutionCommandV1Schema.safeParse({ ...command, input: { ...command.input, correct: 1000, wrong: 1, blank: 0 } }).success).toBe(false);
+    expect(validatedExecutionCommandV1Schema.safeParse({ ...command, input: { ...command.input, correct: 999, wrong: 1, blank: 0 } }).success).toBe(true);
   });
 
   it("keeps audit events content-free", () => {
