@@ -1,6 +1,6 @@
 # 05 — Delivery plan, acceptance and release gates
 
-Milestone: Ascent Connect v1 — Secure Read-Only MCP; owner reports creation on 2026-12-03. Native milestone number and membership pending verification. No due date proposed until AC01 estimate and owner capacity. Product decisions are approved; implementation expressly on hold, including AC01. All work separately reviewed; no migration, deployment or merge authorized.
+Milestone: Ascent Connect v1 — Secure Read-Only MCP ([Milestone #1](https://github.com/AliMoharramy/ascent-study/milestone/1)); issues #53–#62 assigned and verified on 2026-12-03. No due date proposed until AC01 estimate and owner capacity. Product decisions are approved; implementation expressly on hold, including AC01. All implementation work separately reviewed; documentation merge authorized on 2026-12-03, not implementation, migration, deployment or downstream sync.
 
 | ID | Work package | Depends on | Exit evidence |
 |---|---|---|---|
@@ -15,6 +15,8 @@ Milestone: Ascent Connect v1 — Secure Read-Only MCP; owner reports creation on
 | AC08 | Controlled rollout and downstream handoff | AC07 | owner approval, explicit migrations, canary, rollback, growth_system sync plan |
 
 After explicit start authorization and accepted AC01 contracts, AC02 and AC03 may proceed in parallel. AC04 must integrate both. Each issue maps to FR/NFR and threat controls, each PR cites issue and exact head evidence. No unapproved downstream sync or production deployment. Maintain existing Agentic Ascent phase gates; coordinate shared policy code rather than replacing it.
+
+AC-G01 (#62) is a non-blocking, documentation-only community contribution using synthetic examples; it may proceed after this RFC is on main without lifting the implementation hold.
 
 ## Owner decisions (ratified 2026-12-03)
 OD-C01: approve read-only v1 categories (no raw notes/reflections/wellness); OD-C02: approve OAuth primary/PAT secondary, provider choice gated by AC01; OD-C03: approve per-connection expiry, audit retention and rate/size targets; OD-C04: approve no new multi-account architecture; OD-C05: approve rollout target and separate downstream sync after gates. All five decisions approved by the owner; see [ratification and handoff](06-owner-ratification-and-handoff.md). No assumption of runtime consent.
