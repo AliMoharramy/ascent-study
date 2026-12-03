@@ -95,6 +95,24 @@ export function appendVisualFixtureSnapshot(filePath, snapshot) {
   }
   document.snapshots.push(snapshot);
   fs.writeFileSync(output, JSON.stringify(document, null, 2) + "\n");
+  if (process.env.VISUAL_FIXTURE_SNAPSHOT_STDOUT === "true") {
+    const state = snapshot.state;
+    const relevantEvents = state.eventGroups.filter((event) => ["auth.login", "config.changed", "day.closed", "duel.settled"].includes(event.type));
+    console.log("VISUAL_FIXTURE_SNAPSHOT " + JSON.stringify({
+      label: snapshot.label,
+      capturedAt: snapshot.capturedAt,
+      account: state.account,
+      authSessions: state.authSessions,
+      relevantEvents,
+      configVersions: state.configVersions,
+      onboarding: state.onboarding,
+      dayCloses: state.dayCloses,
+      questGroups: state.questGroups,
+      scoreLedger: state.scoreLedger,
+      goldLedger: state.goldLedger,
+      duels: state.duels,
+    }));
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
@@ -111,7 +129,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
   try {
     const snapshot = await captureVisualFixtureSnapshot(pool, { environmentId, username, label });
     appendVisualFixtureSnapshot(outputFile, snapshot);
-    console.log(`Captured read-only disposable fixture state: ${label}`);
   } finally {
     await pool.end();
   }
