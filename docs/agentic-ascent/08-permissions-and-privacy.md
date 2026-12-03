@@ -74,7 +74,7 @@ Do not use engagement, streak pressure, guilt, urgency or reward loss to elicit 
 - No private user data may be sent to a model/provider without an explicit, category-matched sharing grant. A provider call with no eligible context must be skipped or use a clearly disclosed no-private-data path.
 - Store only minimal action/run state and user-visible transcript. Do not store chain-of-thought, hidden prompt traces, raw content in operational logs, or unconfirmed long-term memory.
 - Keep encrypted transport/storage under existing platform controls; never log auth secrets or provider credentials. Provider retention/training terms and processing geography must be reviewed before launch and represented in consent copy.
-- Export and deletion scope, retention duration, provider-side deletion capability and legal requirements remain owner decisions (OD08). The 90-day transcript proposal in [07](07-persistence-and-migrations.md) is not a compliance determination.
+- Export and deletion scope, retention duration, provider-side deletion capability, application-level encryption and legal requirements remain owner decisions (OD06). The 90-day transcript proposal in [07](07-persistence-and-migrations.md) is not a compliance determination.
 - Account-scoped data remains isolated. The current singleton app architecture does not justify relaxing owner filters or treating public course metadata as a path to private course progress.
 
 ## 8. Manual fallback and correction

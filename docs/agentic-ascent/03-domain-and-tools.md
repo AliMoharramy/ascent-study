@@ -34,7 +34,7 @@ Read tools are scoped and bounded (pagination, selected fields, date range). Mod
 | propose_question / snooze | new agent questions/workflows | R1 under notification grant; dedupe, expiry and owner scope; no automatic response |
 | correct_action | domain-specific correction/compensating event | Deferred to A2; exact target, expected version, preview and approval required. A1 provides the existing manual workflow because no general correction adapter is ratified. |
 
-R1 actions initially run with preview in advisor mode. Managed mode is opt-in for explicit low-risk actions after A1 gates. Do not expose all families at once. Tool coverage may require new service-level adapters, schemas or migrations; unsupported operations must be disabled, not simulated via direct SQL.
+The exact A1.3 mutation allowlist is `mutation.focus.manual_log`, `mutation.tests.log` and `mutation.personal_task.create`. Every other mutation catalog entry is unavailable in A1, including R2 actions and tools whose initial milestone is A2 or later. R1 actions initially run with preview in advisor mode. Managed mode is opt-in for explicit low-risk actions after A1 gates. Do not expose all families at once. Tool coverage may require new service-level adapters, schemas or migrations; unsupported operations must be disabled, not simulated via direct SQL.
 
 ## Proposed envelope (illustrative)
 
