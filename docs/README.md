@@ -38,6 +38,12 @@
 - **استک:** Next.js + SQLite + Tailwind در یک کانتینر؛ موتورها خالص و تست‌پذیر؛ Event Sourcing سبک.
 - **ساخت:** AI، مرحله‌به‌مرحله (R0 تا R5)، هر انتشار ≤ ۱۵ دقیقه از زمان کاربر.
 
+## Agentic Ascent — RFC-001 / A0.2
+
+RFC-001 product direction and the A0.2 contract set are maintained in [`agentic-ascent/`](agentic-ascent/README.md). A0.2 records current source/schema evidence, the recommended agent runtime, the versioned tool catalog, Harness and persistence contracts, privacy/permission defaults, a synthetic bilingual evaluation corpus, A1 boundaries, and owner ratification items. Approval of a document does not grant runtime permissions or authorize production changes.
+
+Start with the [A0.2 index](agentic-ascent/README.md), then review the [current architecture inventory](agentic-ascent/05-current-architecture-inventory.md), [runtime ADR](agentic-ascent/adr/ADR-A0.2-01-agent-runtime.md), [tool catalog](agentic-ascent/tool-catalog.v1.json), and [OD01–OD08 matrix](agentic-ascent/10-a1-boundaries-and-ratification.md).
+
 ## گام بعدی
 1. R0 Spark و پایهٔ R1 ساخته شد (Issueهای ۱ تا ۳۰). استقرار: `deploy.md`.
 2. موارد باز کاربر: سند 10 §F.2 (Q01/Q02)، تولید تصاویر (`art-brief.md`)، آماده‌سازی سرور.

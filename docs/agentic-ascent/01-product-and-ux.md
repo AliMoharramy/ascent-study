@@ -1,6 +1,6 @@
 # 01 — Product requirements and UX specification
 
-**Status:** Proposed; references RFC-001. Requirements use stable P/UX IDs for subsequent issues.
+**Status:** OD01–OD08 product scope is ratified through the official PR #50 decision record; detailed UX and implementation requirements remain proposals.
 
 ## Product intent
 
@@ -19,8 +19,8 @@ Primary: individual student studying for an exam, balancing classes, focus sessi
 | Surface | Change | Retain |
 |---|---|---|
 | Today | Compact Archie entry point, one next action, pending question count, recent execution receipts; questions appear in context | Phase 1 action-first layout, visible Start/Resume, existing overview/agenda/review queues |
-| Archie workspace (proposed /archie) | Persistent conversation, input/composer, context links, structured tool-result cards, approval inbox, drafts, follow-ups | Manual navigation; no mandatory chat |
-| Global app shell | Accessible quick-capture affordance on desktop/mobile, optional shortcut that never steals typing/focus | Existing navigation, focus keyboard guards |
+| Archie workspace (dedicated; route TBD) | Persistent conversation, input/composer, context links, structured tool-result cards, approval inbox, drafts, follow-ups | Manual navigation; no mandatory chat |
+| Global app shell | Optional global quick capture is outside OD03 and remains unapproved; any future shortcut must not steal typing/focus | Existing navigation, focus keyboard guards |
 | Focus / fullscreen | Optional post-session question or handoff; never interrupt running/paused timer | Shared server-owned session, block thresholds, widget compatibility |
 | Study Log | Show agent-created entries via normal history; draft and review consent states; source/receipt link where safe | Existing retry, fixed recalls, explicit per-attempt remote consent |
 | Courses / Plan | Entity disambiguation and before/after plan proposal cards; open original record | Lesson tracking, capacity/triage, prerequisite rules |
@@ -28,7 +28,7 @@ Primary: individual student studying for an exam, balancing classes, focus sessi
 | Check-in / Review / Life | Conversational questions update only answered fields; missing/skipped states visible | Existing forms, edit windows, sleep/habit mechanics |
 | Settings | Separate AI data-sharing, allowed actions, question cadence, quiet hours, budget and pause controls | Global AI-off and existing privacy settings |
 
-Do not create a second timer or duplicate dominant Today cards. Archie panel on Today is smaller than the full workspace; avoid modal interruptions and a persistent overlay covering mobile controls. Proposed routes and layout require owner ratification; no visual mockups are required by this RFC.
+Do not create a second timer or duplicate dominant Today cards. Archie panel on Today is smaller than the full workspace; avoid modal interruptions and a persistent overlay covering mobile controls. OD03 ratifies a dedicated Archie workspace and compact Today entry. Exact route, detailed layout and global quick-capture behavior remain design decisions; no visual mockups are required by this RFC.
 
 ### Workspace behavior (UX10–UX15)
 
@@ -65,7 +65,7 @@ J10 Offline/manual: user can keep using Today, Focus, Review and logging forms. 
 
 ## Daily conversation behavior (P07–P12)
 
-Morning window relative to configured Game Day: brief + up to two high-value questions (e.g., sleep and availability, only if missing). Midday: event-triggered question when needed, not periodic interrogation; ask after meaningful session completion if no matching notes/results and only if opted in. Evening: during final six elapsed hours before boundary, surface at most two missing reflection topics. Weekly: summarize reliable aggregates and offer a bounded adjustment, not autonomous replan. Initial recommended cap: two proactive conversational prompts/day, each up to two questions; explicit user conversation is separate. Respect existing reminder caps and delivery policy; never exceed combined limits. If scheduler cannot meet a chosen time, surface next-visit question instead of promising exact delivery. No question required to unlock rewards. Follow-ups expire or defer at Game Day rollover; historical updates require explicit date and edit eligibility.
+OD04 ratifies opt-in proactive delivery with up to two configurable prompt occasions per day and no interruption of active focus. Exact days, delivery windows, channels, timezone and quiet-hour interaction, scheduler cadence and fallback remain A3 implementation decisions. Candidate morning, event-triggered or evening prompts may be evaluated in A3; do not treat them as approved schedules. Explicit user-initiated conversation is separate from the proactive cap. Recheck consent and preferences, and honor decline, snooze, expiry, deduplication and existing notification limits. No question is required to unlock rewards; historical updates require an explicit date and edit eligibility.
 
 Question state distinguishes unknown, known, not applicable, declined, snoozed, stale; confidence alone cannot make unknown into known. Question selection uses deterministic field definitions and relevance, LLM may phrase them naturally but not invent mandatory fields. A question only persists if needed for user intent or high-value opted-in check-in.
 
