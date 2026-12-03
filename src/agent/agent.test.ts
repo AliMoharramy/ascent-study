@@ -437,6 +437,20 @@ describe("A1.1 identity and authorization", () => {
       disableMutations: false,
       command,
     })).toEqual({ allowed: false, code: "agent_disabled" });
+    expect(evaluateA1_1DispatchV1({
+      enabled: true,
+      mutationExecutionEnabled: true,
+      disableAll: true,
+      disableMutations: false,
+      command,
+    })).toEqual({ allowed: false, code: "global_kill_switch" });
+    expect(evaluateA1_1DispatchV1({
+      enabled: true,
+      mutationExecutionEnabled: true,
+      disableAll: false,
+      disableMutations: true,
+      command,
+    })).toEqual({ allowed: false, code: "mutation_kill_switch" });
   });
 
   it("binds approvals to owner, payload, targets, revision, policy version, and expiry", () => {
