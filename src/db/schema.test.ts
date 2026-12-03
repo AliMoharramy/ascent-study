@@ -10,3 +10,4 @@ describe("Drizzle study-log schema", () => {
     expect(names).toHaveLength(87);
   });
 });
+

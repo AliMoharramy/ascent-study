@@ -34,3 +34,4 @@ export class SyntheticKeyProvider implements KeyProviderV1 {
     return key ? { version, key } : null;
   }
 }
+

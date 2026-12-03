@@ -23,3 +23,4 @@ export class SyntheticDeletionMarkerStore implements AgentDeletionMarkerStoreV1 
     return { recordIds: [...(this.records.get(ownerId) ?? [])], operationKeys: [...(this.operations.get(ownerId) ?? [])] };
   }
 }
+

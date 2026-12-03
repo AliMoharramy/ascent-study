@@ -1,1 +1,171 @@
-YªçŠx-®éÜj×¢ëiºÚ+Š§j[h‘éÜ¢éí×Ş}N‹Z–‹­¦ëeŠw¬Ô)•áÁ½ÉĞ½¹ÍĞÉÕ¹MÑ…Ñ•ÍXÄ€ôl(€€‰ÅÕ•Õ•ˆ°(€€‰ÉÕ¹¹¥¹œˆ°(€€‰…İ…¥Ñ¥¹}ÕÍ•Èˆ°(€€‰Á…ÉÑ¥…±±å}½µÁ±•Ñ•ˆ°(€€‰½µÁ±•Ñ•ˆ°(€€‰™…¥±•ˆ°(€€‰…¹•±±•ˆ°(€€‰½ÕÑ½µ•}Õ¹­¹½İ¸ˆ°)t…Ì½¹ÍĞì)•áÁ½ÉĞÑåÁ”IÕ¹MÑ…Ñ•XÄ€ô€¡ÑåÁ•½˜ÉÕ¹MÑ…Ñ•ÍXÄ¥m¹Õµ‰•Étì()•áÁ½ÉĞ½¹ÍĞ…Ñ¥½¹MÑ…Ñ•ÍXÄ€ôl(€€‰ÁÉ½Á½Í•ˆ°(€€‰…İ…¥Ñ¥¹}ÕÍ•Èˆ°(€€‰…ÁÁÉ½Ù•ˆ°(€€‰É•©•Ñ•ˆ°(€€‰•áÁ¥É•ˆ°(€€‰‘¥ÍÁ…Ñ¡¥¹œˆ°(€€‰½µµ¥ÑÑ•ˆ°(€€‰™…¥±•ˆ°(€€‰½ÕÑ½µ•}Õ¹­¹½İ¸ˆ°(€€‰É•½¹¥±•‘}½µµ¥ÑÑ•ˆ°(€€‰É•½¹¥±•‘}™…¥±•ˆ°)t…Ì½¹ÍĞì)•áÁ½ÉĞÑåÁ”Ñ¥½¹MÑ…Ñ•XÄ€ô€¡ÑåÁ•½˜…Ñ¥½¹MÑ…Ñ•ÍXÄ¥m¹Õµ‰•Étì()•áÁ½ÉĞ½¹ÍĞÅÕ•ÍÑ¥½¹MÑ…Ñ•ÍXÄ€ôl‰½Á•¸ˆ°€‰…¹Íİ•É•ˆ°€‰•áÁ¥É•ˆ°€‰…¹•±±•‰t…Ì½¹ÍĞì)•áÁ½ÉĞÑåÁ”EÕ•ÍÑ¥½¹MÑ…Ñ•XÄ€ô€¡ÑåÁ•½˜ÅÕ•ÍÑ¥½¹MÑ…Ñ•ÍXÄ¥m¹Õµ‰•Étì()½¹ÍĞÉÕ¹QÉ…¹Í¥Ñ¥½¹ÌèI•½ÉñIÕ¹MÑ…Ñ•XÄ°É•…‘½¹±äIÕ¹MÑ…Ñ•XÅmtø€ôì(€ÅÕ—^9öÚ$z{-®éÜj×W&F–öâÂÇÂ7W'&VçDvVæW&F–öâÓÓÒçVÖ&W"äÔ…õ4dUô”åDTtU"’°¢F‡&÷ræWr&ævTW'&÷"‚$ÆV6RvVæW&F–öâ×W7B&RæöâÖæVvF—fR6fR–çFVvW"&VÆ÷rF†RÖ†–×VÒ"“°¢Ğ¢&WGW&â7W'&VçDvVæW&F–öâ²°§Ğ ¢ò¢¢âW‡—&VBF—7F6‚—2Væ6W'F–ã²—B×W7Bæ÷B&R&RÖ&÷fVB÷"&WG&–VBv—F‚g&W6‚¶W’â¢ğ¦W‡÷'BgVæ7F–öâ7FFTgFW$ÆV6TW‡—'•c†7F–öå7FFS¢7F–öå7FFUc“¢7F–öå7FFUcÂçVÆÂ°¢–b†7F–öå7FFRÓÓÒ&F—7F6†–ær"’&WGW&â&÷WF6öÖU÷Væ¶æ÷vâ#°¢–b†7F–öå7FFRÓÓÒ'&÷÷6VB"ÇÂ7F–öå7FFRÓÓÒ&v—F–æu÷W6W""ÇÂ7F–öå7FFRÓÓÒ&&÷fVB"’&WGW&â&W‡—&VB#°¢&WGW&âçVÆÃ°§Ğ ¦W‡÷'B–çFW&f6RVæ¶æ÷vä7F–öä–FVçF—G•c°¢7F–öä–C¢7G&–æs°¢÷væW$–C¢7G&–æs°¢÷W&F–öä¶W“¢7G&–æs°¢7F–öä†6ƒ¢7G&–æs°¢7FGW3¢&÷WF6öÖU÷Væ¶æ÷vâ#°§Ğ
+
+export const runStatesV1 = [
+  "queued",
+  "running",
+  "awaiting_user",
+  "partially_completed",
+  "completed",
+  "failed",
+  "cancelled",
+  "outcome_unknown",
+] as const;
+export type RunStateV1 = (typeof runStatesV1)[number];
+
+export const actionStatesV1 = [
+  "proposed",
+  "awaiting_user",
+  "approved",
+  "rejected",
+  "expired",
+  "dispatching",
+  "committed",
+  "failed",
+  "outcome_unknown",
+  "reconciled_committed",
+  "reconciled_failed",
+] as const;
+export type ActionStateV1 = (typeof actionStatesV1)[number];
+
+export const questionStatesV1 = ["open", "answered", "expired", "cancelled"] as const;
+export type QuestionStateV1 = (typeof questionStatesV1)[number];
+
+const runTransitions: Record<RunStateV1, readonly RunStateV1[]> = {
+  queued: ["running", "cancelled"],
+  running: ["awaiting_user", "partially_completed", "completed", "failed", "cancelled", "outcome_unknown"],
+  awaiting_user: ["partially_completed", "completed", "failed", "cancelled", "outcome_unknown"],
+  partially_completed: [],
+  completed: [],
+  failed: [],
+  cancelled: [],
+  outcome_unknown: ["completed", "partially_completed", "failed"],
+};
+
+const actionTransitions: Record<ActionStateV1, readonly ActionStateV1[]> = {
+  proposed: ["awaiting_user", "approved", "rejected", "expired"],
+  awaiting_user: ["approved", "rejected", "expired"],
+  approved: ["dispatching"],
+  rejected: [],
+  expired: [],
+  dispatching: ["committed", "failed", "outcome_unknown"],
+  committed: [],
+  failed: [],
+  outcome_unknown: ["reconciled_committed", "reconciled_failed"],
+  reconciled_committed: [],
+  reconciled_failed: [],
+};
+
+const questionTransitions: Record<QuestionStateV1, readonly QuestionStateV1[]> = {
+  open: ["answered", "expired", "cancelled"],
+  answered: [],
+  expired: [],
+  cancelled: [],
+};
+
+export type ActionTransitionCauseV1 = "normal" | "permission_revoked";
+
+export function canTransitionRunV1(from: RunStateV1, to: RunStateV1): boolean {
+  return runTransitions[from].includes(to);
+}
+
+export function canTransitionActionV1(
+  from: ActionStateV1,
+  to: ActionStateV1,
+  cause: ActionTransitionCauseV1 = "normal",
+): boolean {
+  if (cause === "permission_revoked" && (from === "awaiting_user" || from === "approved") && to === "rejected") {
+    return true;
+  }
+  return actionTransitions[from].includes(to);
+}
+
+export function canTransitionQuestionV1(from: QuestionStateV1, to: QuestionStateV1): boolean {
+  return questionTransitions[from].includes(to);
+}
+
+export class InvalidAgentStateTransitionError extends Error {
+  constructor(scope: "run" | "action" | "question", from: string, to: string) {
+    super("Invalid " + scope + " transition: " + from + " -> " + to);
+    this.name = "InvalidAgentStateTransitionError";
+  }
+}
+
+export function assertRunTransitionV1(from: RunStateV1, to: RunStateV1): void {
+  if (!canTransitionRunV1(from, to)) throw new InvalidAgentStateTransitionError("run", from, to);
+}
+
+export function assertActionTransitionV1(
+  from: ActionStateV1,
+  to: ActionStateV1,
+  cause: ActionTransitionCauseV1 = "normal",
+): void {
+  if (!canTransitionActionV1(from, to, cause)) throw new InvalidAgentStateTransitionError("action", from, to);
+}
+
+export function assertQuestionTransitionV1(from: QuestionStateV1, to: QuestionStateV1): void {
+  if (!canTransitionQuestionV1(from, to)) throw new InvalidAgentStateTransitionError("question", from, to);
+}
+
+const pendingActionStates = new Set<ActionStateV1>(["proposed", "awaiting_user", "approved", "dispatching"]);
+const committedActionStates = new Set<ActionStateV1>(["committed", "reconciled_committed"]);
+const failedActionStates = new Set<ActionStateV1>(["failed", "rejected", "expired", "reconciled_failed"]);
+
+/** Derives truthful parent-run completion after every child has reached a final outcome. */
+export function resolveRunOutcomeV1(actionStates: readonly ActionStateV1[]): RunStateV1 {
+  if (actionStates.some((state) => state === "outcome_unknown")) return "outcome_unknown";
+  if (actionStates.some((state) => pendingActionStates.has(state))) return "running";
+
+  const committedCount = actionStates.filter((state) => committedActionStates.has(state)).length;
+  const failedCount = actionStates.filter((state) => failedActionStates.has(state)).length;
+  if (committedCount > 0 && failedCount > 0) return "partially_completed";
+  if (committedCount > 0 || actionStates.length === 0) return "completed";
+  return "failed";
+}
+
+export interface RunLeaseV1 {
+  ownerId: string;
+  runId: string;
+  generation: number;
+  leaseTokenHash: string;
+  expiresAt: string;
+}
+
+export function isCurrentLeaseV1(input: {
+  lease: RunLeaseV1;
+  ownerId: string;
+  runId: string;
+  generation: number;
+  leaseTokenHash: string;
+  now: string;
+}): boolean {
+  const { lease } = input;
+  return (
+    lease.ownerId === input.ownerId &&
+    lease.runId === input.runId &&
+    lease.generation === input.generation &&
+    lease.leaseTokenHash === input.leaseTokenHash &&
+    Date.parse(lease.expiresAt) > Date.parse(input.now)
+  );
+}
+
+export function nextLeaseGenerationV1(currentGeneration: number): number {
+  if (!Number.isSafeInteger(currentGeneration) || currentGeneration < 0 || currentGeneration === Number.MAX_SAFE_INTEGER) {
+    throw new RangeError("Lease generation must be a non-negative safe integer below the maximum");
+  }
+  return currentGeneration + 1;
+}
+
+/** An expired dispatch is uncertain; it must not be re-approved or retried with a fresh key. */
+export function stateAfterLeaseExpiryV1(actionState: ActionStateV1): ActionStateV1 | null {
+  if (actionState === "dispatching") return "outcome_unknown";
+  if (actionState === "proposed" || actionState === "awaiting_user" || actionState === "approved") return "expired";
+  return null;
+}
+
+export interface UnknownActionIdentityV1 {
+  actionId: string;
+  ownerId: string;
+  operationKey: string;
+  actionHash: string;
+  status: "outcome_unknown";
+}
+
