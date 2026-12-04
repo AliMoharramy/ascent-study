@@ -44,6 +44,17 @@ export class ApiError extends Error {
 
 export const json = (data: unknown, status = 200) => NextResponse.json(data, { status });
 
+function noStorePrivate(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set("Cache-Control", "private, no-store, max-age=0");
+  headers.set("Pragma", "no-cache");
+  headers.set("Expires", "0");
+  headers.set("Vary", "Cookie");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "no-referrer");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
 export function errorResponse(e: unknown) {
   if (e instanceof ApiError) return json({ error: { code: e.code, message: e.message } }, e.status);
   if (e instanceof ZodError)
@@ -68,7 +79,7 @@ export async function currentSession(): Promise<SessionUser | null> {
   return await getSessionUser(getDb(), token);
 }
 
-export function api(handler: (ctx: ApiCtx) => Promise<Response | unknown> | Response | unknown, opts: { mutating?: boolean } = {}) {
+export function api(handler: (ctx: ApiCtx) => Promise<Response | unknown> | Response | unknown, opts: { mutating?: boolean; rateLimited?: boolean; noStore?: boolean } = {}) {
   return async (req: Request, routeCtx?: unknown) => {
     try {
       const db = getDb();
@@ -77,18 +88,22 @@ export function api(handler: (ctx: ApiCtx) => Promise<Response | unknown> | Resp
       const mutating = opts.mutating ?? !["GET", "HEAD"].includes(req.method);
       const qaProofError = await enforceQaRequestProof(req, db, { id: session.user.id, username: session.user.username });
       if (qaProofError) throw new ApiError(qaProofError.status, "qa_isolation", qaProofError.message);
-      if (mutating) {
-        // NFR-05: per-user mutation budget (burst 60, sustained 1/s) — quick logs never hit this.
+      if (opts.rateLimited ?? mutating) {
+        // NFR-05: per-user request budget (burst 60, sustained 1/s) — quick logs never hit this.
         const limit = takeToken(`mut:${session.user.id}`, 60, 60);
         if (!limit.ok) throw new ApiError(429, "rate_limited", `Slow down a moment — retry in ${limit.retryAfterSec}s`);
+      }
+      if (mutating) {
         const h = await headers();
         if (!csrfMatches(session.csrfToken, h.get("x-csrf-token"))) throw new ApiError(403, "csrf", "Missing or invalid CSRF token");
       }
       const params = (routeCtx as { params?: Promise<Record<string, string>> } | undefined)?.params ?? Promise.resolve({});
       const out = await handler({ db, session, userId: session.user.id, req, params });
-      return out instanceof Response ? out : json(out ?? { ok: true });
+      const response = out instanceof Response ? out : json(out ?? { ok: true });
+      return opts.noStore ? noStorePrivate(response) : response;
     } catch (e) {
-      return errorResponse(e);
+      const response = errorResponse(e);
+      return opts.noStore ? noStorePrivate(response) : response;
     }
   };
 }

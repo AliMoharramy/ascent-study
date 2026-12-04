@@ -7,6 +7,7 @@ describe("Drizzle study-log schema", () => {
     expect(names).toContain("study_logs");
     expect(names).toContain("study_log_reviews");
     expect(names).toContain("ai_budget_reservations");
-    expect(names).toHaveLength(73);
+    expect(names).toContain("agent_export_audit");
+    expect(names).toHaveLength(88);
   });
 });

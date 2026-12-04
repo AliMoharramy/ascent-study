@@ -16,6 +16,7 @@ These documents are source-level technical contracts, not feature code, producti
 |---|---|
 | [05 — Current architecture inventory](05-current-architecture-inventory.md) | Source and schema evidence, reusable components, gaps and integration risks |
 | [ADR-A0.2-01 — Agent runtime](adr/ADR-A0.2-01-agent-runtime.md) | Runtime comparison and recommendation; synthetic mocked SDK spike evidence |
+| [ADR-A1.1 — OD06 security and retention](adr/ADR-A1.1-OD06-security-retention.md) | Proposed sensitive-field encryption, key lifecycle, retention, deletion, backup, restore and owner decisions blocking content persistence |
 | [Tool catalog v1](tool-catalog.v1.json) | Machine-readable typed reads, proposals and mutations with policy and execution contracts |
 | [Tool catalog schema](tool-catalog.v1.schema.json) | Validates catalog metadata; nested tool payload schemas compile from the catalog definitions |
 | [06 — Agent Harness contracts](06-agent-harness-contracts.md) | Orchestration, policy, approvals, state machines, execution and scheduling invariants |
