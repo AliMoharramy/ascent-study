@@ -237,6 +237,7 @@ describe("A1.2 intake PostgreSQL domain integrity (disposable database only)", (
     );
     expect(admission.rows[0]?.lease_generation).toBe(activeLease!.generation);
     expect(admission.rows[0]?.lease_token_hash).not.toBeNull();
+    await cleanupUnprocessedRun("run-intake-stale-worker");
   });
 
   it("preserves settled and uncertain budget state when an oversized intake result is compacted", async () => {
