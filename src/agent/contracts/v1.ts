@@ -32,8 +32,10 @@ export const agentDataCategoryV1Schema = z.enum([
   "agent_conversation",
   "previous_conversation",
   "private_study_notes",
+  "course_refs",
   "task_titles",
   "reflection_wellbeing",
+  "study_aggregates",
   "aggregates",
 ]);
 
@@ -209,7 +211,7 @@ const testLogProposalFieldsV1Schema = z
   .strict();
 
 const personalTaskCreateProposalFieldsV1Schema = z
-  .object({ title: z.string().min(1).max(200) })
+  .object({ title: z.string().min(1).max(200).optional() })
   .strict();
 
 const actionProposalBase = {

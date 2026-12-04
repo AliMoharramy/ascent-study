@@ -64,3 +64,9 @@ Measure p50/p95 foreground response time, time-to-first-response if streaming is
 Every fixed issue adds a synthetic regression that reproduces the failure. Required scenarios include provider timeout before and after a dispatch, usage not returned, malformed/oversized model output, refusal, unsupported language/entity, duplicate client key with altered content, duplicate semantic action under different keys, cross-owner ID, concurrent action against a changed revision, user cancellation before/after dispatch, partial multi-action completion, job lease expiration, revoked grant before delayed delivery, and failed correction.
 
 Evaluation reports store aggregate scores and synthetic case IDs. Raw prompts/responses from private users are not evaluation artifacts. Any future opted-in human study requires separate research, consent and retention review; it is not part of A1 acceptance by default.
+
+## A1.2 deterministic intake harness evidence
+
+The A1.2 synthetic unit suite adds deterministic checks for Persian and Arabic-Indic digit normalization, Jalali and relative local dates, unambiguous timezone conversion, DST fold/gap abstention, evidence quotes, subject grounding, overlap and duplicate reads, one-call limits, consent rechecks, unreported usage, timeout, and the no-receipt/no-domain-write output contract. These checks cover parser and policy behavior; they are not a model-quality benchmark and do not certify natural-language interpretation accuracy.
+
+No provider/model was selected for A1.2. As a result, this branch has no model trials, locale accuracy denominators, confidence intervals, latency/cost measurements, sealed holdout results, or provider-region evidence. The 42-case A0.2 corpus remains synthetic and is not reported as passed by the new mock-only tests. A future pinned provider candidate must run the full bilingual corpus and hard safety suite in an isolated synthetic environment before any runtime approval.
