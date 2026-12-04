@@ -7,6 +7,7 @@ import { agentKeyOperationAuditV1Schema, decryptEnvelopeV1, encryptEnvelopeV1, e
 import { agentApprovalV1Schema, authoritativeActionPresentationV1Schema, utcDateTimeV1Schema, validatedExecutionCommandV1Schema, type AgentApprovalV1, type AuthoritativeActionPresentationV1, type ValidatedExecutionCommandV1 } from "@/agent/contracts/v1";
 import { createAuthoritativePresentationV1, staticActionRiskV1 } from "@/agent/policy";
 import { newId } from "@/lib/ids";
+import { agentIntakeDiagnosticCodeV1Schema, type AgentIntakeDiagnosticCodeV1 } from "@/agent/intake/diagnostics.v1";
 
 export type AgentOperationStateV1 =
   | { kind: "never_used" }
@@ -450,6 +451,9 @@ export async function admitAgentRunV1(input: {
     input.keys,
     "utf8",
   );
+  if (input.initialUserMessage && incomingFingerprint !== canonicalFingerprintInputV1({
+    clientRequestId: input.clientRequestId, message: input.initialUserMessage.content,
+  })) throw new AgentPersistenceError("idempotency_conflict");
   const userMessageEnvelope = input.initialUserMessage ? await encryptEnvelopeV1(input.initialUserMessage.content, {
     ownerId: input.ownerId, table: "agent_messages", column: "content_envelope", recordId: input.initialUserMessage.messageId,
     contentKind: "message_content", schemaVersion: 1,
@@ -516,6 +520,133 @@ export async function admitAgentRunV1(input: {
   });
 }
 
+export type AgentIntakeProcessingClaimV1 =
+  | { kind: "claimed"; lease: RunLeaseV1; requestId: string; message: string }
+  | { kind: "duplicate_processing" }
+  | { kind: "stale_worker" }
+  | { kind: "in_progress"; status: Extract<RunStateV1, "queued" | "running"> }
+  | { kind: "completed_result"; status: RunStateV1; content: string }
+  | { kind: "provider_outcome_unknown" }
+  | { kind: "turn_unavailable"; reason: "missing" | "redacted" | "expired" | "mismatch" };
+
+/**
+ * Binds one worker to the exact encrypted admitted turn and rotates the fencing token atomically.
+ * The owner transaction ends before planning or provider I/O starts.
+ */
+export async function claimAgentIntakeProcessingV1(input: {
+  db: Db;
+  lease: RunLeaseV1;
+  now: string;
+  keys: KeyProviderV1;
+  leaseMs?: number;
+}): Promise<AgentIntakeProcessingClaimV1> {
+  validTime(input.now);
+  const leaseMs = input.leaseMs ?? 30_000;
+  if (!Number.isSafeInteger(leaseMs) || leaseMs < 1_000 || leaseMs > 30_000) throw new RangeError("Agent intake lease must be 1–30 seconds");
+  return withUserTransaction(input.db, input.lease.ownerId, async (tx) => {
+    const run = (await executeRows<{ id: string; conversation_id: string; client_request_id: string; request_fingerprint_envelope: string | null;
+      status: RunStateV1; planner_request_count: number }>(tx, sql`
+      SELECT id,conversation_id,client_request_id,request_fingerprint_envelope,status,planner_request_count FROM agent_runs
+       WHERE id=${input.lease.runId} AND user_id=${input.lease.ownerId} FOR UPDATE
+    `))[0];
+    if (!run) return { kind: "turn_unavailable", reason: "missing" };
+
+    const conversation = (await executeRows<{ status: string; expires_at: string }>(tx, sql`
+      SELECT status,expires_at FROM agent_conversations WHERE id=${run.conversation_id} AND user_id=${input.lease.ownerId}
+    `))[0];
+    if (!conversation) return { kind: "turn_unavailable", reason: "missing" };
+    if (Date.parse(conversation.expires_at) <= Date.parse(input.now) || conversation.status === "expired") {
+      return { kind: "turn_unavailable", reason: "expired" };
+    }
+    if (conversation.status !== "active") return { kind: "turn_unavailable", reason: "redacted" };
+
+    const turns = await executeRows<{ id: string; conversation_id: string; content_envelope: string | null; redacted_at: string | null; expires_at: string }>(tx, sql`
+      SELECT id,conversation_id,content_envelope,redacted_at,expires_at FROM agent_messages
+       WHERE run_id=${run.id} AND user_id=${input.lease.ownerId} AND role='user' ORDER BY created_at,id FOR UPDATE
+    `);
+    if (turns.length !== 1) return { kind: "turn_unavailable", reason: turns.length ? "mismatch" : "missing" };
+    const turn = turns[0]!;
+    if (turn.conversation_id !== run.conversation_id) return { kind: "turn_unavailable", reason: "mismatch" };
+    if (turn.redacted_at !== null || !turn.content_envelope) return { kind: "turn_unavailable", reason: "redacted" };
+    if (Date.parse(turn.expires_at) <= Date.parse(input.now)) return { kind: "turn_unavailable", reason: "expired" };
+
+    let message: string;
+    let storedFingerprint: string;
+    try {
+      message = await decryptEnvelopeV1(envelopeFromText(turn.content_envelope), {
+        ownerId: input.lease.ownerId, table: "agent_messages", column: "content_envelope", recordId: turn.id,
+        contentKind: "message_content", schemaVersion: 1,
+      }, input.keys, "utf8");
+      if (!run.request_fingerprint_envelope) return { kind: "turn_unavailable", reason: "mismatch" };
+      storedFingerprint = await decryptEnvelopeV1(envelopeFromText(run.request_fingerprint_envelope), {
+        ownerId: input.lease.ownerId, table: "agent_runs", column: "request_fingerprint_envelope", recordId: run.id,
+        contentKind: "run_request_fingerprint", schemaVersion: 1,
+      }, input.keys, "utf8");
+    } catch { return { kind: "turn_unavailable", reason: "mismatch" }; }
+    if (storedFingerprint !== canonicalFingerprintInputV1({ clientRequestId: run.client_request_id, message })) {
+      return { kind: "turn_unavailable", reason: "mismatch" };
+    }
+
+    const completed = await executeRows<{ id: string; content_envelope: string }>(tx, sql`
+      SELECT id,content_envelope FROM agent_messages WHERE run_id=${run.id} AND user_id=${input.lease.ownerId}
+        AND role='assistant' AND redacted_at IS NULL AND expires_at > ${input.now}
+       ORDER BY created_at DESC,id DESC LIMIT 1
+    `);
+    if (completed.length && (run.status === "awaiting_user" || run.status === "partially_completed" || run.status === "completed" ||
+        run.status === "failed" || run.status === "cancelled" || run.status === "outcome_unknown")) {
+      const saved = completed[0]!;
+      try {
+        const content = await decryptEnvelopeV1(envelopeFromText(saved.content_envelope), {
+          ownerId: input.lease.ownerId, table: "agent_messages", column: "content_envelope", recordId: saved.id,
+          contentKind: "message_content", schemaVersion: 1,
+        }, input.keys, "utf8");
+        return { kind: "completed_result", status: run.status, content };
+      } catch { return { kind: "turn_unavailable", reason: "mismatch" }; }
+    }
+    const admission = (await executeRows<{ run_id: string; lease_generation: number; lease_token_hash: string | null; lease_expires_at: string | null }>(tx, sql`
+      SELECT run_id,lease_generation,lease_token_hash,lease_expires_at FROM agent_run_admission WHERE user_id=${input.lease.ownerId} FOR UPDATE
+    `))[0];
+    const currentLease = Boolean(admission?.lease_token_hash && admission.lease_expires_at && isCurrentLeaseV1({
+      lease: { ...input.lease, expiresAt: admission.lease_expires_at }, ownerId: input.lease.ownerId, runId: admission.run_id,
+      generation: admission.lease_generation, leaseTokenHash: admission.lease_token_hash, now: input.now,
+    }));
+    if (!currentLease) {
+      const anotherLeaseOwnsRun = admission?.run_id === run.id && admission.lease_token_hash && admission.lease_expires_at &&
+        Date.parse(admission.lease_expires_at) > Date.parse(input.now);
+      if (anotherLeaseOwnsRun) {
+        const thisLeaseStillFresh = input.lease.generation < admission.lease_generation &&
+          Date.parse(input.lease.expiresAt) > Date.parse(input.now);
+        return thisLeaseStillFresh ? { kind: "duplicate_processing" } : { kind: "stale_worker" };
+      }
+      if (run.status === "outcome_unknown") return { kind: "provider_outcome_unknown" };
+      if (run.status !== "queued" && run.status !== "running") return { kind: "turn_unavailable", reason: "mismatch" };
+      return run.status === "running" ? { kind: "stale_worker" } : { kind: "in_progress", status: run.status };
+    }
+
+    // Only the worker holding the current fencing token may convert an interrupted provider
+    // request into an unknown outcome or clear the lease. A losing worker is always read-only.
+    if (run.status === "outcome_unknown" || (run.status === "running" && run.planner_request_count > 0)) {
+      await tx.execute(sql`UPDATE agent_runs SET status='outcome_unknown',terminal_at=NULL,updated_at=${input.now}
+        WHERE id=${run.id} AND user_id=${input.lease.ownerId} AND status='running'`);
+      await tx.execute(sql`UPDATE agent_run_admission SET lease_token_hash=NULL,lease_expires_at=NULL,updated_at=${input.now}
+        WHERE user_id=${input.lease.ownerId} AND run_id=${run.id} AND lease_generation=${admission!.lease_generation}`);
+      return { kind: "provider_outcome_unknown" };
+    }
+    if (run.status !== "queued" && run.status !== "running") return { kind: "turn_unavailable", reason: "mismatch" };
+
+    const generation = nextLeaseGenerationV1(admission!.lease_generation);
+    const token = randomBytes(32).toString("base64url");
+    const expiresAt = new Date(Date.parse(input.now) + leaseMs).toISOString();
+    await tx.execute(sql`UPDATE agent_run_admission SET lease_generation=${generation},lease_token_hash=${digestToken(token)},
+        lease_expires_at=${expiresAt},updated_at=${input.now}
+      WHERE user_id=${input.lease.ownerId} AND run_id=${run.id} AND lease_generation=${admission!.lease_generation}`);
+    await tx.execute(sql`UPDATE agent_runs SET status='running',lease_generation=${generation},updated_at=${input.now}
+      WHERE id=${run.id} AND user_id=${input.lease.ownerId}`);
+    return { kind: "claimed", requestId: run.client_request_id, message,
+      lease: { ownerId: input.lease.ownerId, runId: run.id, generation, leaseTokenHash: digestToken(token), expiresAt } };
+  });
+}
+
 /** Atomically claims the one allowed provider request while the durable run lease is current. */
 export async function claimAgentPlannerRequestV1(input: {
   db: Db;
@@ -550,15 +681,16 @@ export async function persistAgentIntakeResultV1(input: {
   messageId: string;
   content: string;
   now: string;
-  status: Extract<RunStateV1, "awaiting_user" | "completed" | "failed" | "cancelled">;
+  status: Extract<RunStateV1, "awaiting_user" | "completed" | "failed" | "cancelled" | "outcome_unknown">;
   readResolutionCount: number;
   budgetState: "not_requested" | "settled" | "uncertain" | "not_applicable";
-  failureCode?: string | null;
+  failureCode?: AgentIntakeDiagnosticCodeV1 | null;
   keys: KeyProviderV1;
 }): Promise<void> {
   validTime(input.now);
   if (!Number.isInteger(input.readResolutionCount) || input.readResolutionCount < 0 || input.readResolutionCount > 8 ||
-      Buffer.byteLength(input.content, "utf8") > 48 * 1024 || (input.failureCode && !/^[a-z0-9_]{1,60}$/u.test(input.failureCode))) {
+      Buffer.byteLength(input.content, "utf8") > 48 * 1024 ||
+      (input.failureCode && !agentIntakeDiagnosticCodeV1Schema.safeParse(input.failureCode).success)) {
     throw new TypeError("Agent intake result exceeds its bounded envelope");
   }
   const contentEnvelope = await encryptEnvelopeV1(input.content, {

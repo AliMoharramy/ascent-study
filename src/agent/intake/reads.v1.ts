@@ -11,6 +11,7 @@ import { SAMPLE_WINDOWS, type DayException, type TimeWindow } from "@/domain/cap
 import { agentReadRequestV1Schema, gameDayV1Schema, type AgentReadRequestV1 } from "@/agent/contracts/v1";
 import { canonicalJsonV1 } from "@/agent/identity";
 import { normalizeForMatchingV1 } from "@/agent/intake/normalization.v1";
+import { failAgentIntakeV1 } from "@/agent/intake/diagnostics.v1";
 
 const entityRefSchema = z.object({
   entityType: z.enum(["subject", "chapter", "course", "lesson", "test_source", "test_log", "focus_session", "personal_task", "game_day"]),
@@ -143,25 +144,25 @@ function serializedBytes(value: unknown): number {
 
 function validateResolvedReadV1(value: unknown, expectedToolId: AgentReadRequestV1["toolId"]): AgentReadResolutionV1 {
   const parsed = agentReadResolutionV1Schema.safeParse(value);
-  if (!parsed.success || parsed.data.toolId !== expectedToolId) throw new Error("read_output_invalid");
-  if (parsed.data.request && parsed.data.request.toolId !== expectedToolId) throw new Error("read_request_mismatch");
+  if (!parsed.success || parsed.data.toolId !== expectedToolId) failAgentIntakeV1("read_output_invalid");
+  if (parsed.data.request && parsed.data.request.toolId !== expectedToolId) failAgentIntakeV1("read_request_mismatch");
   const read = parsed.data;
   if (read.request) {
     const request = read.request;
     if (read.toolId === "read.catalog_search" && request.toolId === "read.catalog_search" &&
-        read.candidates.some((candidate) => candidate.entityType !== request.input.entityType)) throw new Error("read_result_mismatch");
+        read.candidates.some((candidate) => candidate.entityType !== request.input.entityType)) failAgentIntakeV1("read_result_mismatch");
     if (read.toolId === "read.focus_sessions" && request.toolId === "read.focus_sessions" && read.records.some((record) =>
       record.gameDay < request.input.fromDay || record.gameDay > request.input.toDay ||
-      (!request.input.includeActive && record.status !== "ended"))) throw new Error("read_result_mismatch");
+      (!request.input.includeActive && record.status !== "ended"))) failAgentIntakeV1("read_result_mismatch");
     if (read.toolId === "read.tests_day" && request.toolId === "read.tests_day" && read.records.some((record) => record.gameDay !== request.input.gameDay)) {
-      throw new Error("read_result_mismatch");
+      failAgentIntakeV1("read_result_mismatch");
     }
     if (read.toolId === "read.personal_tasks" && request.toolId === "read.personal_tasks" && read.records.some((record) =>
       (request.input.status === "open" && record.status !== "open") || (request.input.status === "done" && record.status !== "done"))) {
-      throw new Error("read_result_mismatch");
+      failAgentIntakeV1("read_result_mismatch");
     }
     if (read.toolId === "read.capacity_plan" && request.toolId === "read.capacity_plan" && read.exceptions.some((exception) =>
-      exception.date < request.input.fromDay || exception.date > request.input.toDay)) throw new Error("read_result_mismatch");
+        exception.date < request.input.fromDay || exception.date > request.input.toDay)) failAgentIntakeV1("read_result_mismatch");
   }
   const recordCount = read.toolId === "read.today_context"
     ? 1 + read.recentSessions.length
@@ -170,7 +171,7 @@ function validateResolvedReadV1(value: unknown, expectedToolId: AgentReadRequest
       : read.toolId === "read.capacity_plan"
         ? read.windows.length + read.exceptions.length
         : read.records.length;
-  if (recordCount > 20 || serializedBytes(read) > 8 * 1024) throw new Error("read_output_too_large");
+  if (recordCount > 20 || serializedBytes(read) > 8 * 1024) failAgentIntakeV1("read_output_too_large");
   return read;
 }
 
@@ -182,10 +183,10 @@ export async function resolveAgentReadRequestsV1(input: {
   signal: AbortSignal;
 }): Promise<AgentReadResolutionV1[]> {
   const parsedRequests = z.array(agentReadRequestV1Schema).max(8).safeParse(input.requests);
-  if (!parsedRequests.success) throw new Error("read_descriptor_invalid");
+  if (!parsedRequests.success) failAgentIntakeV1("read_descriptor_invalid");
   const unique = new Map<string, AgentReadRequestV1>();
   for (const request of parsedRequests.data) unique.set(canonicalJsonV1(request), request);
-  if (unique.size > 8) throw new Error("read_limit_exceeded");
+  if (unique.size > 8) failAgentIntakeV1("read_limit_exceeded");
 
   const results: AgentReadResolutionV1[] = [];
   for (const request of unique.values()) {
@@ -204,7 +205,7 @@ export async function resolveAgentReadRequestsV1(input: {
         validateRange(request.input.fromDay, request.input.toDay);
         result = await input.services.capacityPlan(input.ownerId, request.input, input.signal);
         break;
-      default: throw new Error("read_tool_unavailable");
+      default: failAgentIntakeV1("read_tool_unavailable");
     }
     assertNotAborted(input.signal);
     results.push(validateResolvedReadV1({ ...result, request }, request.toolId));
@@ -372,7 +373,7 @@ export function createPostgresAgentReadServicesV1(input: { db: Db; now: string }
           const parsed: unknown = JSON.parse(row.json);
           if (row.key === "capacity.windows") windows = z.array(timeWindowSchema).max(50).parse(parsed);
           if (row.key === "capacity.exceptions") exceptions = z.array(z.object({ date: gameDayV1Schema, minutes: z.number().int().min(0).max(1440), reason: z.string().max(120).optional() }).strict()).max(400).parse(parsed);
-        } catch { throw new Error("capacity_context_invalid"); }
+        } catch { failAgentIntakeV1("capacity_context_invalid"); }
       }
       const from = request.fromDay;
       const to = request.toDay;

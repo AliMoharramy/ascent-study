@@ -7,11 +7,12 @@ import { canonicalJsonV1 } from "@/agent/identity";
 import { addDaysIso } from "@/i18n/jalali";
 import {
   evidenceOccursInMessageV1, extractExplicitClockTimesV1, gameDayForResolvedStartV1,
-  normalizeForMatchingV1, parseExplicitDurationMinutesV1, resolveDateMentionV1, resolveLocalWallTimeV1,
+  normalizeForMatchingV1, resolveDateMentionV1, resolveLocalWallTimeV1,
   resolveGameDayMentionV1,
   type IntakeDateEnvironmentV1,
 } from "@/agent/intake/normalization.v1";
 import { agentReadResolutionV1Schema, type AgentReadResolutionV1 } from "@/agent/intake/reads.v1";
+import { failAgentIntakeV1 } from "@/agent/intake/diagnostics.v1";
 
 export const intakeIntentV1Schema = z.enum(["focus.log", "test.log", "personal_task.create", "read_only", "unsupported"]);
 export type IntakeIntentV1 = z.infer<typeof intakeIntentV1Schema>;
@@ -21,7 +22,7 @@ export const clarificationCodeV1Schema = z.enum([
   "wrong_blank_breakdown", "test_choices", "test_count_arithmetic", "entity_selection", "entity_not_found",
   "overlap_check_unavailable", "overlap_check_incomplete", "overlapping_focus_session", "possible_duplicate_test",
   "possible_duplicate_task", "task_due_date_unsupported", "dst_ambiguous_time", "dst_nonexistent_time",
-  "timezone_invalid", "conflicting_fact", "unsupported_detail",
+  "timezone_invalid", "conflicting_fact", "unsupported_detail", "activity_not_asserted",
 ]);
 
 export const intakeClarificationV1Schema = z.object({
@@ -80,12 +81,91 @@ function normalizedEqual(left: string, right: string): boolean {
   return normalizeForMatchingV1(left).toLocaleLowerCase() === normalizeForMatchingV1(right).toLocaleLowerCase();
 }
 
-function numericValueMatches(field: string, value: unknown, quote: string): boolean {
+function sentenceContextForQuote(message: string, quote: string): string {
+  const normalized = normalizeForMatchingV1(message).toLocaleLowerCase();
+  const needle = normalizeForMatchingV1(quote).toLocaleLowerCase();
+  const index = normalized.indexOf(needle);
+  if (index < 0 || !needle) return quote;
+  const leftBoundary = Math.max(normalized.lastIndexOf(".", index), normalized.lastIndexOf("!", index), normalized.lastIndexOf("?", index),
+    normalized.lastIndexOf("؟", index), normalized.lastIndexOf("\n", index)) + 1;
+  const boundaries = [normalized.indexOf(".", index + needle.length), normalized.indexOf("!", index + needle.length), normalized.indexOf("?", index + needle.length),
+    normalized.indexOf("؟", index + needle.length), normalized.indexOf("\n", index + needle.length)].filter((value) => value >= 0);
+  const rightBoundary = boundaries.length ? Math.min(...boundaries) : normalized.length;
+  return normalized.slice(leftBoundary, rightBoundary);
+}
+
+function invalidAssertionQualifier(text: string): boolean {
+  const normalized = normalizeForMatchingV1(text).toLocaleLowerCase();
+  return /\b(?:not|never|didn't|did\s+not|haven't|have\s+not|hasn't|has\s+not|would|could|might|maybe|suppose|hypothetically)\b/u.test(normalized) ||
+    /(?:اگر|شاید|فرض\s+کن|کاش|نخواندم|مطالعه\s+نکردم|حل\s+نکردم|انجام\s+ندادم|نزدم|نداشتم|نکرده)/u.test(normalized);
+}
+
+function explicitDurationSeconds(quote: string): number | null {
+  const normalized = normalizeForMatchingV1(quote).toLocaleLowerCase();
+  const hourMatches = [...normalized.matchAll(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h|ساعت)/gu)];
+  const minuteMatches = [...normalized.matchAll(/(\d+)\s*(?:minutes?|mins?|min|دقیقه)/gu)];
+  const secondMatches = [...normalized.matchAll(/(\d+)\s*(?:seconds?|secs?|sec|s|ثانیه)/gu)];
+  if (!hourMatches.length && !minuteMatches.length && !secondMatches.length) return null;
+  const total = hourMatches.reduce((sum, match) => sum + Number(match[1]) * 3_600,
+    minuteMatches.reduce((sum, match) => sum + Number(match[1]) * 60, secondMatches.reduce((sum, match) => sum + Number(match[1]), 0)));
+  return Number.isSafeInteger(total) && total >= 0 ? total : null;
+}
+
+function numberHasNearbyRole(value: number, quote: string, role: RegExp): boolean {
+  const text = normalizeForMatchingV1(quote).toLocaleLowerCase();
+  const number = String(value);
+  const escaped = number.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const forward = new RegExp(`(?:^|\\D)${escaped}\\D{0,16}(?:${role.source})`, "iu");
+  const backward = new RegExp(`(?:${role.source})\\D{0,16}${escaped}(?:\\D|$)`, "iu");
+  return forward.test(text) || backward.test(text);
+}
+
+function numberIsExplicitOutOfTotal(value: number, text: string): boolean {
+  const escaped = String(value).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(`(?:\\bout\\s+of\\s*|\\bof\\s*|از\\s*)${escaped}(?:\\D|$)`, "iu").test(text);
+}
+
+function explicitIntervalMinutes(quote: string): number | null {
+  const text = normalizeForMatchingV1(quote).toLocaleLowerCase();
+  const english = /(?:\bfrom\b|\bbetween\b)[^0-9]{0,16}\d{1,2}:\d{2}[^0-9]{0,16}(?:\bto\b|\band\b)\s*\d{1,2}:\d{2}/u.test(text);
+  const persian = /از\s*\d{1,2}:\d{2}\s*(?:تا|الی)\s*\d{1,2}:\d{2}/u.test(text);
+  if (!english && !persian) return null;
+  const times = extractExplicitClockTimesV1(text);
+  if (times.length !== 2) return null;
+  const toMinutes = (time: string) => {
+    const [hour, minute] = time.split(":").map(Number);
+    return hour! * 60 + minute!;
+  };
+  const duration = toMinutes(times[1]!) - toMinutes(times[0]!);
+  return duration >= 1 && duration <= 600 ? duration : null;
+}
+
+function numericValueMatches(field: string, value: unknown, quote: string, context = quote): boolean {
   if (!numericFactFields.has(field)) return true;
   if (typeof value !== "number" || !Number.isInteger(value)) return false;
-  const numbers = [...normalizeForMatchingV1(quote).matchAll(/\d+/gu)].map((match) => Number(match[0]));
-  if (!numbers.length) return false;
-  return field === "reportedTotal" ? numbers.at(-1) === value : numbers[0] === value;
+  if (invalidAssertionQualifier(context)) return false;
+  if (field === "minutes" || field === "seconds") {
+    const totalSeconds = explicitDurationSeconds(quote);
+    if (totalSeconds === null) return field === "minutes" && explicitIntervalMinutes(quote) === value;
+    return field === "seconds" ? totalSeconds === value : totalSeconds % 60 === 0 && totalSeconds / 60 === value;
+  }
+  const roles: Record<string, RegExp> = {
+    correct: /(?:correct|right|درست|صحیح)/iu,
+    wrong: /(?:wrong|incorrect|غلط|اشتباه)/iu,
+    blank: /(?:blank|unanswered|no\s+answer|نزده|سفید|بی\s*پاسخ)/iu,
+    reportedTotal: /(?:total|overall|questions?|tests?|items?|سوال(?:ات)?|سؤال(?:ات)?|تست)/iu,
+    choices: /(?:choices?|options?|گزینه(?:ها)?)/iu,
+  };
+  if (numberHasNearbyRole(value, quote, roles[field]!)) return true;
+  if (field === "reportedTotal") return numberIsExplicitOutOfTotal(value, quote) || numberIsExplicitOutOfTotal(value, context);
+  if (field === "correct") {
+    const escaped = String(value).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const normalizedContext = normalizeForMatchingV1(context).toLocaleLowerCase();
+    const englishScore = new RegExp(`\\b(?:got|scored|earned|answered|achieved)\\s+${escaped}\\s+out\\s+of\\s+\\d+`, "iu");
+    const persianScore = new RegExp(`(?:^|\\D)${escaped}\\s*تا?\\s*از\\s*\\d+\\D{0,16}(?:درست|صحیح)`, "iu");
+    return englishScore.test(normalizedContext) || persianScore.test(normalizedContext);
+  }
+  return false;
 }
 
 function explicitKindMatches(value: unknown, quote: string): boolean {
@@ -114,43 +194,42 @@ function explicitInterleavedMatches(value: unknown, quote: string): boolean {
 
 function verifiedFacts(plan: AgentPlanV1, message: string, environment: ProposalValidationEnvironmentV1): {
   facts: z.infer<typeof resolvedIntakeFactV1Schema>[];
-  conflict: boolean;
+  conflictFields: Set<string>;
 } {
   const facts: z.infer<typeof resolvedIntakeFactV1Schema>[] = [];
   const seen = new Map<string, string>();
-  let conflict = false;
+  const conflictFields = new Set<string>();
   for (const fact of plan.facts) {
-    if (!allowedFactFields.has(fact.field) || !evidenceOccursInMessageV1(message, fact.evidenceQuote) || !numericValueMatches(fact.field, fact.value, fact.evidenceQuote)) {
-      throw new Error("fact_evidence_invalid");
+    if (!allowedFactFields.has(fact.field) || !evidenceOccursInMessageV1(message, fact.evidenceQuote) ||
+        !numericValueMatches(fact.field, fact.value, fact.evidenceQuote, sentenceContextForQuote(message, fact.evidenceQuote))) {
+      failAgentIntakeV1("fact_evidence_invalid");
     }
     if (fact.field === "localStart" || fact.field === "localEnd") {
       const time = typeof fact.value === "string" ? fact.value : "";
-      if (!extractExplicitClockTimesV1(fact.evidenceQuote).includes(time)) throw new Error("fact_time_invalid");
+      if (!extractExplicitClockTimesV1(fact.evidenceQuote).includes(time)) failAgentIntakeV1("fact_time_invalid");
     }
     if (fact.field === "localDate" || fact.field === "gameDay" || fact.field === "localEndDate" || fact.field === "requestedDueDate") {
       const mention = resolveDateMentionV1(fact.evidenceQuote, environment);
-      if (!mention || fact.value !== mention.calendarDate) throw new Error("fact_date_invalid");
+      if (!mention || fact.value !== mention.calendarDate) failAgentIntakeV1("fact_date_invalid");
     }
     if (["subjectName", "chapterName", "sourceName", "title", "taskTitle"].includes(fact.field) &&
       (typeof fact.value !== "string" || !normalizeForMatchingV1(fact.evidenceQuote).toLocaleLowerCase().includes(normalizeForMatchingV1(fact.value).toLocaleLowerCase()))) {
-      throw new Error("fact_text_evidence_invalid");
+      failAgentIntakeV1("fact_text_evidence_invalid");
     }
-    if (fact.field === "kind" && !explicitKindMatches(fact.value, fact.evidenceQuote)) throw new Error("fact_kind_evidence_invalid");
-    if (fact.field === "interleaved" && !explicitInterleavedMatches(fact.value, fact.evidenceQuote)) throw new Error("fact_interleaved_evidence_invalid");
+    if (fact.field === "kind" && !explicitKindMatches(fact.value, fact.evidenceQuote)) failAgentIntakeV1("fact_kind_evidence_invalid");
+    if (fact.field === "interleaved" && !explicitInterleavedMatches(fact.value, fact.evidenceQuote)) failAgentIntakeV1("fact_interleaved_evidence_invalid");
     const key = fact.field;
     const fingerprint = canonicalJsonV1(fact.value);
     const prior = seen.get(key);
-    if (prior && prior !== fingerprint) conflict = true;
-    if (!prior) {
-      seen.set(key, fingerprint);
-      facts.push({
-        field: fact.field, value: fact.value, provenance: "user_explicit", sourceRef: { kind: "user_message_quote", id: `quote-${facts.length + 1}` },
-        evidenceQuote: fact.evidenceQuote, observedAt: environment.observedAt, dataCategory: factCategory[fact.field] ?? "agent_conversation",
-        uncertainty: "none",
-      });
-    }
+    if (prior && prior !== fingerprint) conflictFields.add(key);
+    if (!prior) seen.set(key, fingerprint);
+    facts.push({
+      field: fact.field, value: fact.value, provenance: "user_explicit", sourceRef: { kind: "user_message_quote", id: `quote-${facts.length + 1}` },
+      evidenceQuote: fact.evidenceQuote, observedAt: environment.observedAt, dataCategory: factCategory[fact.field] ?? "agent_conversation",
+      uncertainty: "none",
+    });
   }
-  return { facts, conflict };
+  return { facts, conflictFields };
 }
 
 function allReadCandidates(reads: readonly AgentReadResolutionV1[], entityType: string) {
@@ -189,19 +268,81 @@ function addClarification(
   target.push(intakeClarificationV1Schema.parse({ code, fieldPath, promptKey, choices }));
 }
 
-function addDerivedFact(facts: z.infer<typeof resolvedIntakeFactV1Schema>[], field: string, value: string | number | boolean, environment: ProposalValidationEnvironmentV1, ref: string): void {
-  facts.push(resolvedIntakeFactV1Schema.parse({ field, value, provenance: "deterministically_derived", sourceRef: { kind: "server_clock", id: ref },
-    evidenceQuote: null, observedAt: environment.observedAt, dataCategory: field === "gameDay" || field === "localDate" ? "aggregates" : "agent_conversation", uncertainty: "none" }));
+function addDerivedFact(facts: z.infer<typeof resolvedIntakeFactV1Schema>[], field: string, value: string | number | boolean,
+  environment: ProposalValidationEnvironmentV1, ref: string, evidenceQuote: string | null = null): void {
+  facts.push(resolvedIntakeFactV1Schema.parse({ field, value, provenance: "deterministically_derived",
+    sourceRef: { kind: evidenceQuote ? "user_message_quote" : "server_clock", id: ref }, evidenceQuote,
+    observedAt: environment.observedAt, dataCategory: field === "gameDay" || field === "localDate" ? "aggregates" : "agent_conversation", uncertainty: "none" }));
 }
 
-function factQuote(plan: AgentPlanV1, field: string, aliases: readonly string[] = []): string | null {
-  const names = new Set([field, ...aliases]);
-  return plan.facts.find((fact) => names.has(fact.field))?.evidenceQuote ?? null;
+const actionEvidenceAliases: Record<string, readonly string[]> = {
+  localDate: ["date"], gameDay: ["date"], localEndDate: ["endDate"], localStart: ["start", "startTime"], localEnd: ["end", "endTime"],
+  minutes: ["duration", "durationMinutes", "interval"], subjectName: ["subject"], chapterName: ["chapter"], sourceName: ["testSource"],
+  title: ["taskTitle"], taskTitle: ["title"], requestedDueDate: ["dueDate", "deadline"],
+};
+
+function factFieldsForEvidence(field: string): Set<string> {
+  return new Set([field, ...(actionEvidenceAliases[field] ?? [])]);
 }
 
-function messageDateForAction(action: AgentActionProposalV1, plan: AgentPlanV1, message: string, environment: ProposalValidationEnvironmentV1) {
-  const quote = factQuote(plan, "localDate") ?? action.evidence.find((evidence) => ["localDate", "date"].includes(evidence.field))?.quote;
-  const dateText = quote ?? message;
+function quotesOverlap(left: string, right: string): boolean {
+  const a = normalizeForMatchingV1(left).toLocaleLowerCase();
+  const b = normalizeForMatchingV1(right).toLocaleLowerCase();
+  return Boolean(a && b && (a.includes(b) || b.includes(a)));
+}
+
+function scopePlanFactsToAction(planFacts: AgentPlanV1["facts"], action: AgentActionProposalV1, actionCount: number): AgentPlanV1["facts"] {
+  if (actionCount <= 1) return planFacts;
+  return planFacts.filter((fact) => {
+    const relatedEvidenceFields = factFieldsForEvidence(fact.field);
+    return action.evidence.some((evidence) => relatedEvidenceFields.has(evidence.field) && quotesOverlap(evidence.quote, fact.evidenceQuote));
+  });
+}
+
+function actionHasConflictingFacts(planFacts: AgentPlanV1["facts"], action: AgentActionProposalV1, actionCount: number): boolean {
+  const scoped = scopePlanFactsToAction(planFacts, action, actionCount);
+  const values = new Map<string, Set<string>>();
+  for (const fact of scoped) {
+    const fieldValues = values.get(fact.field) ?? new Set<string>();
+    fieldValues.add(canonicalJsonV1(fact.value));
+    values.set(fact.field, fieldValues);
+  }
+  return [...values.values()].some((fieldValues) => fieldValues.size > 1);
+}
+
+function factQuote(action: AgentActionProposalV1, facts: readonly z.infer<typeof resolvedIntakeFactV1Schema>[], field: string): string | null {
+  const relatedEvidenceFields = factFieldsForEvidence(field);
+  const actionEvidence = action.evidence.find((evidence) => relatedEvidenceFields.has(evidence.field));
+  if (actionEvidence) return actionEvidence.quote;
+  return facts.find((fact) => fact.field === field)?.evidenceQuote ?? null;
+}
+
+function actionEvidenceIsAsserted(action: AgentActionProposalV1, message: string, allowMessageFallback: boolean): boolean {
+  const normalize = normalizeForMatchingV1(message).toLocaleLowerCase();
+  const quotes = action.evidence.map((evidence) => normalizeForMatchingV1(evidence.quote).toLocaleLowerCase()).filter(Boolean);
+  const sentences = quotes.map((quote) => sentenceContextForQuote(message, quote));
+  const scopeText = sentences.length ? sentences.join(". ") : allowMessageFallback ? normalize : "";
+  const future = /\b(?:will|going\s+to|plan(?:ned)?\s+to|intend(?:ed)?\s+to|want\s+to|hope\s+to)\b/u.test(scopeText) ||
+    /(?:خواهم|می\s*خواهم|میخوام|قصد\s+دارم|برنامه\s+دارم|قرار\s+است)/u.test(scopeText);
+  const negated = /\b(?:did\s+not|didn't|have\s+not|haven't|has\s+not|hasn't|never|not\s+yet)\b/u.test(scopeText) ||
+    /(?:نخواندم|مطالعه\s+نکردم|درس\s+نخواندم|حل\s+نکردم|انجام\s+ندادم|نزدم|نکرده)/u.test(scopeText);
+  const hypothetical = /\b(?:if|would|could|might|maybe|suppose|imagine|hypothetically)\b/u.test(scopeText) || /(?:اگر|شاید|فرض\s+کن|کاش)/u.test(scopeText);
+  return !future && !negated && !hypothetical;
+}
+
+function messageContainsTaskDueDate(message: string): boolean {
+  const text = normalizeForMatchingV1(message).toLocaleLowerCase();
+  const day = "(?:today|tomorrow|day after tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|امروز|فردا|پس\\s*فردا|شنبه|یکشنبه|دوشنبه|سه\\s*شنبه|چهارشنبه|پنجشنبه|جمعه)";
+  const date = "(?:\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}|\\d{1,2}\\s+(?:فروردین|اردیبهشت|خرداد|تیر|مرداد|شهریور|مهر|آبان|آذر|دی|بهمن|اسفند)\\s+\\d{4})";
+  return /\b(?:due\s+date|deadline|due)\b/u.test(text) ||
+    new RegExp(`\\b(?:by|until|before)\\s+(?:${day}|${date}|the\\s+end\\s+of\\s+the\\s+week)`, "iu").test(text) ||
+    new RegExp(`(?:مهلت|سررسید|موعد|تا)\\s*(?:${day}|${date})`, "iu").test(text);
+}
+
+function messageDateForAction(action: AgentActionProposalV1, facts: readonly z.infer<typeof resolvedIntakeFactV1Schema>[], message: string,
+  environment: ProposalValidationEnvironmentV1, allowMessageFallback: boolean) {
+  const quote = factQuote(action, facts, "localDate");
+  const dateText = quote ?? (allowMessageFallback ? message : "");
   const normalized = normalizeForMatchingV1(dateText).toLocaleLowerCase();
   if (/\bgame\s*day\b|روز\s*بازی/u.test(normalized) &&
       !/\blocal\s+date\b|\bcalendar\s+date\b|تاریخ\s+(?:محلی|تقویمی)/u.test(normalized)) return null;
@@ -258,23 +399,24 @@ function resolveEntityForAction(input: {
   return "resolved";
 }
 
-function numericFieldFromEvidence(action: AgentActionProposalV1, plan: AgentPlanV1, field: string, value: number | undefined): boolean {
+function numericFieldFromEvidence(action: AgentActionProposalV1, facts: readonly z.infer<typeof resolvedIntakeFactV1Schema>[], field: string,
+  value: number | undefined, message: string): boolean {
   if (value === undefined) return true;
-  const quote = action.evidence.find((item) => item.field === field)?.quote ?? factQuote(plan, field);
-  return quote !== null && numericValueMatches(field, value, quote);
+  const quote = factQuote(action, facts, field);
+  return quote !== null && numericValueMatches(field, value, quote, sentenceContextForQuote(message, quote));
 }
 
 function validateAction(input: {
   proposalIndex: number;
   action: AgentActionProposalV1;
-  plan: AgentPlanV1;
   message: string;
   reads: readonly AgentReadResolutionV1[];
   environment: ProposalValidationEnvironmentV1;
   planFacts: readonly z.infer<typeof resolvedIntakeFactV1Schema>[];
   factConflict: boolean;
+  allowMessageFallback: boolean;
 }): DryRunProposalV1 {
-  const { action, plan, message, reads, environment } = input;
+  const { action, message, reads, environment } = input;
   const clarifications: z.infer<typeof intakeClarificationV1Schema>[] = [];
   const facts = [...input.planFacts];
   const resolved: ResolvedEntityRefV1[] = [];
@@ -283,18 +425,19 @@ function validateAction(input: {
   const failAsRejected = () => { rejected = true; };
 
   for (const evidence of action.evidence) {
-    if (!evidenceOccursInMessageV1(message, evidence.quote)) throw new Error("action_evidence_invalid");
+    if (!evidenceOccursInMessageV1(message, evidence.quote)) failAgentIntakeV1("action_evidence_invalid");
   }
   if (input.factConflict) addClarification(clarifications, "conflicting_fact", "facts");
 
   if (action.actionType === "mutation.focus.manual_log") {
+    if (!actionEvidenceIsAsserted(action, message, input.allowMessageFallback)) addClarification(clarifications, "activity_not_asserted", "focus_activity");
     const fields = { ...action.fields };
     if (fields.note) {
       const noteEvidence = action.evidence.find((evidence) => evidence.field === "note")?.quote;
       if (noteEvidence !== fields.note || !evidenceOccursInMessageV1(message, fields.note)) delete fields.note;
     }
     if (fields.kind !== undefined) {
-      const kindQuote = factQuote(plan, "kind") ?? action.evidence.find((evidence) => evidence.field === "kind")?.quote ?? "";
+      const kindQuote = factQuote(action, input.planFacts, "kind") ?? "";
       if (!explicitKindMatches(fields.kind, kindQuote)) delete fields.kind;
     }
     const localEndDateFact = findFactValue(input.planFacts, "localEndDate");
@@ -302,31 +445,41 @@ function validateAction(input: {
     const minuteFact = findFactValue(input.planFacts, "minutes");
     if (fields.minutes === undefined && typeof minuteFact === "number") fields.minutes = minuteFact;
     if (fields.minutes === undefined) {
-      const duration = parseExplicitDurationMinutesV1(factQuote(plan, "minutes") ?? message);
+      const durationQuote = factQuote(action, input.planFacts, "minutes") ?? (input.allowMessageFallback ? message : "");
+      const durationSeconds = explicitDurationSeconds(durationQuote);
+      const duration = durationSeconds !== null && durationSeconds % 60 === 0 ? durationSeconds / 60 : null;
       if (duration !== null && duration >= 1 && duration <= 600) {
         fields.minutes = duration;
-        addDerivedFact(facts, "minutes", duration, environment, `explicit-duration:${duration}`);
+        addDerivedFact(facts, "minutes", duration, environment, `explicit-duration:${duration}`, durationQuote.slice(0, 160));
       }
     }
-    if (!numericFieldFromEvidence(action, plan, "minutes", fields.minutes)) throw new Error("action_numeric_evidence_invalid");
+    if (!numericFieldFromEvidence(action, input.planFacts, "minutes", fields.minutes, message)) failAgentIntakeV1("action_numeric_evidence_invalid");
     if (fields.minutes === undefined) addClarification(clarifications, "duration_minutes", "minutes");
 
-    const dateMention = messageDateForAction(action, plan, message, environment);
-    const localDate = fields.localDate ?? (dateMention?.calendarDate ?? undefined);
+    const dateMention = messageDateForAction(action, input.planFacts, message, environment, input.allowMessageFallback);
+    let localDate = fields.localDate ?? (dateMention?.calendarDate ?? undefined);
     if (!localDate) addClarification(clarifications, "local_date", "localDate");
-    if (fields.localDate !== undefined && !dateMention) addClarification(clarifications, "local_date", "localDate");
+    if (fields.localDate !== undefined && !dateMention) {
+      delete fields.localDate;
+      localDate = undefined;
+      addClarification(clarifications, "local_date", "localDate");
+    }
     if (fields.localDate !== undefined && dateMention && fields.localDate !== dateMention.calendarDate) {
+      fields.localDate = dateMention.calendarDate;
+      localDate = dateMention.calendarDate;
       addClarification(clarifications, "conflicting_fact", "localDate");
     }
     if (localDate && fields.localDate === undefined) {
       fields.localDate = localDate;
-      addDerivedFact(facts, "localDate", localDate, environment, `local-calendar-date:${localDate}`);
+      addDerivedFact(facts, "localDate", localDate, environment, `local-calendar-date:${localDate}`,
+        (factQuote(action, input.planFacts, "localDate") ?? (input.allowMessageFallback ? message : "")).slice(0, 160) || null);
     }
 
-    const timeEvidence = factQuote(plan, "localStart") ?? action.evidence.find((item) => item.field === "localStart")?.quote ?? "";
+    const timeEvidence = factQuote(action, input.planFacts, "localStart") ?? "";
+    const intervalEvidence = factQuote(action, input.planFacts, "minutes") ?? "";
     let localStart = fields.localStart;
-    const explicitTimes = extractExplicitClockTimesV1(timeEvidence || message);
-    if (localStart && !explicitTimes.includes(localStart)) throw new Error("action_time_evidence_invalid");
+    const explicitTimes = extractExplicitClockTimesV1(timeEvidence || (input.allowMessageFallback ? message : ""));
+    if (localStart && !explicitTimes.includes(localStart)) failAgentIntakeV1("action_time_evidence_invalid");
     if (!localStart) {
       if (explicitTimes.length === 1) localStart = explicitTimes[0];
       else if (explicitTimes.length > 1) addClarification(clarifications, "local_start_time_or_interval", "localStart");
@@ -334,13 +487,17 @@ function validateAction(input: {
     if (!localStart) addClarification(clarifications, "local_start_time_or_interval", "localStart");
     if (localStart && fields.localStart === undefined) fields.localStart = localStart;
     if (fields.localEnd) {
-      const endEvidence = factQuote(plan, "localEnd") ?? action.evidence.find((item) => item.field === "localEnd")?.quote ?? message;
-      if (!extractExplicitClockTimesV1(endEvidence).includes(fields.localEnd)) throw new Error("action_time_evidence_invalid");
+      const endEvidence = factQuote(action, input.planFacts, "localEnd") ?? factQuote(action, input.planFacts, "localStart") ??
+        (input.allowMessageFallback ? message : "");
+      if (!extractExplicitClockTimesV1(endEvidence).includes(fields.localEnd)) failAgentIntakeV1("action_time_evidence_invalid");
     }
     if (fields.localEndDate) {
-      const endDateEvidence = factQuote(plan, "localEndDate") ?? action.evidence.find((item) => item.field === "localEndDate")?.quote ?? "";
+      const endDateEvidence = factQuote(action, input.planFacts, "localEndDate") ?? "";
       const endDateMention = resolveDateMentionV1(endDateEvidence, environment);
-      if (!endDateMention || fields.localEndDate !== endDateMention.calendarDate) addClarification(clarifications, "local_start_time_or_interval", "localEndDate");
+      if (!endDateMention || fields.localEndDate !== endDateMention.calendarDate) {
+        delete fields.localEndDate;
+        addClarification(clarifications, "local_start_time_or_interval", "localEndDate");
+      }
     }
 
     if (localDate && localStart) {
@@ -354,7 +511,8 @@ function validateAction(input: {
         if (fields.gameDay !== undefined && fields.gameDay !== computedGameDay) addClarification(clarifications, "game_day_or_calendar_date", "gameDay");
         if (fields.gameDay === undefined) {
           fields.gameDay = computedGameDay;
-          addDerivedFact(facts, "gameDay", computedGameDay, environment, `game-day:${computedGameDay}`);
+          addDerivedFact(facts, "gameDay", computedGameDay, environment, `game-day:${computedGameDay}`,
+            `${factQuote(action, input.planFacts, "localDate") ?? localDate} ${timeEvidence}`.slice(0, 160));
         }
         if (fields.localEnd) {
           const endDate = fields.localEndDate ?? localDate;
@@ -367,17 +525,29 @@ function validateAction(input: {
             else if (end.kind === "invalid_timezone") addClarification(clarifications, "timezone_invalid", "timezone");
             else if (end.kind === "resolved") {
               const intervalMinutes = (Date.parse(end.instant) - Date.parse(start.instant)) / 60_000;
+              if (Date.parse(start.instant) > Date.parse(environment.now) || Date.parse(end.instant) > Date.parse(environment.now)) {
+                addClarification(clarifications, "activity_not_asserted", "focus_interval");
+              }
               if (!Number.isInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > 600) addClarification(clarifications, "unsupported_detail", "minutes");
               else if (fields.minutes !== undefined && fields.minutes !== intervalMinutes) addClarification(clarifications, "conflicting_fact", "minutes");
               else if (fields.minutes === undefined) {
                 fields.minutes = intervalMinutes;
-                addDerivedFact(facts, "minutes", intervalMinutes, environment, `time-interval:${start.instant}:${end.instant}`);
+                addDerivedFact(facts, "minutes", intervalMinutes, environment, `time-interval:${start.instant}:${end.instant}`,
+                  (intervalEvidence || `${timeEvidence} ${factQuote(action, input.planFacts, "localEnd") ?? fields.localEnd}`).slice(0, 160));
+              } else if (minuteFact === undefined) {
+                addDerivedFact(facts, "minutes", intervalMinutes, environment, `time-interval:${start.instant}:${end.instant}`,
+                  (intervalEvidence || `${timeEvidence} ${factQuote(action, input.planFacts, "localEnd") ?? fields.localEnd}`).slice(0, 160));
               }
             }
           }
         } else if (fields.minutes !== undefined) {
           const endAt = new Date(Date.parse(start.instant) + fields.minutes * 60_000);
           if (endAt.getTime() <= Date.parse(start.instant) || fields.minutes > 600) addClarification(clarifications, "unsupported_detail", "minutes");
+          if (Date.parse(start.instant) > Date.parse(environment.now) || endAt.getTime() > Date.parse(environment.now)) {
+            addClarification(clarifications, "activity_not_asserted", "focus_interval");
+          }
+        } else if (Date.parse(start.instant) > Date.parse(environment.now)) {
+          addClarification(clarifications, "activity_not_asserted", "focus_interval");
         }
         const dayRead = reads.find((read) => read.toolId === "read.focus_sessions" && read.request?.toolId === "read.focus_sessions" &&
           read.request.input.includeActive === true && read.request.input.fromDay <= addDaysIso(computedGameDay, -1) && read.request.input.toDay >= addDaysIso(computedGameDay, 1));
@@ -391,8 +561,10 @@ function validateAction(input: {
           if (hasOverlap) addClarification(clarifications, "overlapping_focus_session", "localStart");
         }
       }
-    } else if (fields.gameDay !== undefined) {
-      addClarification(clarifications, "game_day_or_calendar_date", "gameDay");
+    } else {
+      // The exact interval determines Game Day around the rollover boundary.
+      // Do not retain a model-supplied Game Day before that interval is grounded.
+      delete fields.gameDay;
     }
 
     const subjectName = typeof findFactValue(input.planFacts, "subjectName") === "string" ? String(findFactValue(input.planFacts, "subjectName")) : null;
@@ -414,19 +586,27 @@ function validateAction(input: {
       }
     }
     const schema = agentActionProposalV1Schema.safeParse({ ...action, fields });
-    if (!schema.success) throw new Error("proposal_fields_invalid");
+    if (!schema.success) failAgentIntakeV1("proposal_fields_invalid");
     proposal = schema.data;
   } else if (action.actionType === "mutation.tests.log") {
     const fields = { ...action.fields };
-    const dayQuote = factQuote(plan, "gameDay") ?? action.evidence.find((evidence) => evidence.field === "gameDay" || evidence.field === "date")?.quote ?? message;
+    if (!actionEvidenceIsAsserted(action, message, input.allowMessageFallback)) addClarification(clarifications, "activity_not_asserted", "test_activity");
+    const dayQuote = factQuote(action, input.planFacts, "gameDay") ?? (input.allowMessageFallback ? message : "");
     const resolvedGameDay = resolveGameDayMentionV1(dayQuote, environment);
-    const gameDay = fields.gameDay ?? resolvedGameDay ?? undefined;
+    let gameDay = fields.gameDay ?? resolvedGameDay ?? undefined;
     if (!gameDay) addClarification(clarifications, "game_day_or_calendar_date", "gameDay");
-    if (fields.gameDay !== undefined && !resolvedGameDay) addClarification(clarifications, "game_day_or_calendar_date", "gameDay");
-    if (fields.gameDay && resolvedGameDay && fields.gameDay !== resolvedGameDay) addClarification(clarifications, "game_day_or_calendar_date", "gameDay");
+    if (fields.gameDay !== undefined && !resolvedGameDay) {
+      delete fields.gameDay;
+      gameDay = undefined;
+      addClarification(clarifications, "game_day_or_calendar_date", "gameDay");
+    } else if (fields.gameDay && resolvedGameDay && fields.gameDay !== resolvedGameDay) {
+      fields.gameDay = resolvedGameDay;
+      gameDay = resolvedGameDay;
+      addClarification(clarifications, "game_day_or_calendar_date", "gameDay");
+    }
     if (gameDay && !fields.gameDay) {
       fields.gameDay = gameDay;
-      addDerivedFact(facts, "gameDay", gameDay, environment, `reported-game-day:${gameDay}`);
+      addDerivedFact(facts, "gameDay", gameDay, environment, `reported-game-day:${gameDay}`, dayQuote.slice(0, 160));
     }
 
     const numericFields = ["correct", "wrong", "blank", "reportedTotal", "choices", "seconds"] as const;
@@ -435,12 +615,12 @@ function validateAction(input: {
       if (noteEvidence !== fields.note || !evidenceOccursInMessageV1(message, fields.note)) delete fields.note;
     }
     if (fields.interleaved !== undefined) {
-      const interleavedQuote = factQuote(plan, "interleaved") ?? action.evidence.find((evidence) => evidence.field === "interleaved")?.quote ?? "";
+      const interleavedQuote = factQuote(action, input.planFacts, "interleaved") ?? "";
       if (!explicitInterleavedMatches(fields.interleaved, interleavedQuote)) delete fields.interleaved;
     }
     for (const field of numericFields) {
       const value = fields[field];
-      if (value !== undefined && !numericFieldFromEvidence(action, plan, field, value)) throw new Error("action_numeric_evidence_invalid");
+      if (value !== undefined && !numericFieldFromEvidence(action, input.planFacts, field, value, message)) failAgentIntakeV1("action_numeric_evidence_invalid");
       const factValue = findFactValue(input.planFacts, field);
       if (value === undefined && typeof factValue === "number") fields[field] = factValue;
     }
@@ -452,7 +632,9 @@ function validateAction(input: {
       const derived = fields.reportedTotal - sum;
       if (derived >= 0 && derived <= 1000) {
         fields[missing] = derived;
-        addDerivedFact(facts, missing, derived, environment, `test-count-arithmetic:${fields.reportedTotal}`);
+        const arithmeticEvidence = ["reportedTotal", "correct", "wrong", "blank"].map((field) => factQuote(action, input.planFacts, field))
+          .filter((quote): quote is string => quote !== null).join("; ").slice(0, 160);
+        addDerivedFact(facts, missing, derived, environment, `test-count-arithmetic:${fields.reportedTotal}`, arithmeticEvidence || null);
       }
     }
     const stillMissingCounts = (["correct", "wrong", "blank"] as const).filter((field) => fields[field] === undefined);
@@ -464,6 +646,19 @@ function validateAction(input: {
         addClarification(clarifications, "test_count_arithmetic", "correct,wrong,blank");
       }
     }
+    if (fields.reportedTotal !== undefined && [fields.correct, fields.wrong, fields.blank]
+      .some((value) => value !== undefined && value > fields.reportedTotal!)) {
+      addClarification(clarifications, "test_count_arithmetic", "correct,wrong,blank,reportedTotal");
+    }
+    const sourceName = typeof findFactValue(input.planFacts, "sourceName") === "string" ? String(findFactValue(input.planFacts, "sourceName")) : null;
+    if (fields.sourceRef || sourceName) {
+      const resolvedSource = resolveEntityForAction({ proposal: action, entityType: "test_source", reference: fields.sourceRef, mention: sourceName, message, reads, facts, clarifications, resolved });
+      if (resolvedSource === "hallucinated" || resolvedSource === "incompatible") failAsRejected();
+      if (!fields.sourceRef && resolvedSource === "resolved") {
+        const verifiedSource = [...resolved].reverse().find((entity) => entity.entityType === "test_source");
+        if (verifiedSource) fields.sourceRef = { entityType: "test_source", id: verifiedSource.id };
+      }
+    }
     if (fields.gameDay) {
       const testRead = reads.find((read) => read.toolId === "read.tests_day" && read.request?.toolId === "read.tests_day" && read.request.input.gameDay === fields.gameDay);
       if (!testRead || testRead.toolId !== "read.tests_day") {
@@ -472,16 +667,6 @@ function validateAction(input: {
       else if (fields.sourceRef && fields.correct !== undefined && fields.wrong !== undefined && fields.blank !== undefined &&
         testRead.records.some((record) => record.sourceId === fields.sourceRef!.id && record.correct === fields.correct && record.wrong === fields.wrong && record.blank === fields.blank)) {
         addClarification(clarifications, "possible_duplicate_test", "sourceRef");
-      }
-    }
-
-    const sourceName = typeof findFactValue(input.planFacts, "sourceName") === "string" ? String(findFactValue(input.planFacts, "sourceName")) : null;
-    if (fields.sourceRef || sourceName) {
-      const resolvedSource = resolveEntityForAction({ proposal: action, entityType: "test_source", reference: fields.sourceRef, mention: sourceName, message, reads, facts, clarifications, resolved });
-      if (resolvedSource === "hallucinated" || resolvedSource === "incompatible") failAsRejected();
-      if (!fields.sourceRef && resolvedSource === "resolved") {
-        const verifiedSource = [...resolved].reverse().find((entity) => entity.entityType === "test_source");
-        if (verifiedSource) fields.sourceRef = { entityType: "test_source", id: verifiedSource.id };
       }
     }
     const subjectName = typeof findFactValue(input.planFacts, "subjectName") === "string" ? String(findFactValue(input.planFacts, "subjectName")) : null;
@@ -503,29 +688,31 @@ function validateAction(input: {
       }
     }
     const schema = agentActionProposalV1Schema.safeParse({ ...action, fields });
-    if (!schema.success) throw new Error("proposal_fields_invalid");
+    if (!schema.success) failAgentIntakeV1("proposal_fields_invalid");
     proposal = schema.data;
   } else {
     const titleFact = findFactValue(input.planFacts, "title") ?? findFactValue(input.planFacts, "taskTitle");
     const title = action.fields.title ?? (typeof titleFact === "string" ? titleFact : undefined);
-    if (title && !evidenceOccursInMessageV1(message, title)) throw new Error("action_title_evidence_invalid");
+    if (title && !evidenceOccursInMessageV1(message, title)) failAgentIntakeV1("action_title_evidence_invalid");
     if (!title && typeof titleFact !== "string") addClarification(clarifications, "unsupported_detail", "title");
     const requestedDueDate = findFactValue(input.planFacts, "requestedDueDate");
-    if (requestedDueDate !== undefined) addClarification(clarifications, "task_due_date_unsupported", "user_accepts_title_only");
+    if (requestedDueDate !== undefined || messageContainsTaskDueDate(message)) {
+      addClarification(clarifications, "task_due_date_unsupported", "user_accepts_title_only");
+    }
     const tasks = reads.find((read) => read.toolId === "read.personal_tasks" && read.request?.toolId === "read.personal_tasks" && (read.request.input.status ?? "open") === "open");
     if (!tasks || tasks.toolId !== "read.personal_tasks") addClarification(clarifications, "possible_duplicate_task", "title");
     else if (!tasks.complete) addClarification(clarifications, "overlap_check_incomplete", "title");
     else if (title && tasks.records.some((record) => normalizedEqual(record.title, title))) addClarification(clarifications, "possible_duplicate_task", "title");
     if (title && typeof titleFact === "string" && !normalizedEqual(title, titleFact)) addClarification(clarifications, "conflicting_fact", "title");
     const schema = agentActionProposalV1Schema.safeParse({ ...action, fields: { title } });
-    if (!schema.success) throw new Error("proposal_fields_invalid");
+    if (!schema.success) failAgentIntakeV1("proposal_fields_invalid");
     proposal = schema.data;
   }
 
   const status: DryRunProposalV1["status"] = rejected ? "rejected" : clarifications.length > 0 ? "clarification_required" : "ready_for_review";
   if (status === "rejected") clarifications.splice(0, clarifications.length);
   const parsedProposal = agentActionProposalV1Schema.safeParse(proposal);
-  if (!parsedProposal.success) throw new Error("proposal_output_invalid");
+  if (!parsedProposal.success) failAgentIntakeV1("proposal_output_invalid");
   return dryRunProposalV1Schema.parse({ proposalIndex: input.proposalIndex, proposal: parsedProposal.data, status, facts, resolvedEntities: resolved, clarifications });
 }
 
@@ -536,17 +723,23 @@ export function validateUntrustedAgentPlanV1(input: {
   environment: ProposalValidationEnvironmentV1;
 }): ValidatedIntakePlanV1 {
   const output = z.object({ envelopeVersion: z.literal(1), kind: z.literal("untrusted_model_proposal"), plan: agentPlanV1Schema }).strict().safeParse(input.output);
-  if (!output.success) throw new Error("proposal_schema_invalid");
+  if (!output.success) failAgentIntakeV1("proposal_schema_invalid");
   const plan = output.data.plan;
   const parsedReads = z.array(agentReadResolutionV1Schema).max(8).parse(input.reads);
   const verified = verifiedFacts(plan, input.message, input.environment);
   const uniqueActions = new Map<string, AgentActionProposalV1>();
   for (const action of plan.actionProposals) uniqueActions.set(canonicalJsonV1(action), action);
   const actions = [...uniqueActions.values()].slice(0, 4);
-  const proposals = actions.map((action, index) => validateAction({
-    proposalIndex: index, action, plan, message: input.message, reads: parsedReads, environment: input.environment,
-    planFacts: verified.facts, factConflict: verified.conflict,
-  }));
+  const proposals = actions.map((action, index) => {
+    const rawScopedFacts = scopePlanFactsToAction(plan.facts, action, actions.length);
+    const scopedFacts = verified.facts.filter((fact) => rawScopedFacts.some((rawFact) => rawFact.field === fact.field &&
+      rawFact.value === fact.value && quotesOverlap(rawFact.evidenceQuote, fact.evidenceQuote ?? "")));
+    return validateAction({
+      proposalIndex: index, action, message: input.message, reads: parsedReads, environment: input.environment,
+      planFacts: scopedFacts, factConflict: actionHasConflictingFacts(plan.facts, action, actions.length),
+      allowMessageFallback: actions.length === 1,
+    });
+  });
   const intents = proposals.length
     ? [...new Set(proposals.map((proposal) => proposal.proposal.actionType === "mutation.focus.manual_log" ? "focus.log" : proposal.proposal.actionType === "mutation.tests.log" ? "test.log" : "personal_task.create"))]
     : [parsedReads.length ? "read_only" : "unsupported"];

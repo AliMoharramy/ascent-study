@@ -1,8 +1,19 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://ascent-study.invalid/schemas/agentic-ascent-tool-catalog-v1.json",
   "catalogVersion": "1.0.0",
   "status": "proposed_contract_not_runtime_enabled",
   "baseline": "272204d95423a8e6fa512f7677868ceda8cab74d",
+  "sharingCategories": [
+    "agent_conversation",
+    "previous_conversation",
+    "private_study_notes",
+    "course_refs",
+    "task_titles",
+    "reflection_wellbeing",
+    "study_aggregates",
+    "aggregates"
+  ],
   "executionRules": {
     "owner": "Derived only from authenticated session or a server-verified scheduled job; never from model/client input.",
     "modelMayCall": "No model-callable tools. For each interactive run the model returns one UntrustedModelProposalV1 containing an AgentPlanV1 with up to eight local read descriptors and up to four typed A1.3 action proposals. The server resolves reads and alone validates and dispatches.",
@@ -1225,6 +1236,19 @@
     "A1.3 permits only mutation.focus.manual_log, mutation.tests.log and mutation.personal_task.create. Personal-task update and consequential correction adapters remain deferred; correction uses the existing manual workflow."
   ],
   "definitions": {
+    "AgentDataCategoryV1": {
+      "type": "string",
+      "enum": [
+        "agent_conversation",
+        "previous_conversation",
+        "private_study_notes",
+        "course_refs",
+        "task_titles",
+        "reflection_wellbeing",
+        "study_aggregates",
+        "aggregates"
+      ]
+    },
     "GameDay": {
       "type": "string",
       "format": "date",
@@ -2988,9 +3012,7 @@
           "maxLength": 200
         }
       },
-      "required": [
-        "title"
-      ]
+      "required": []
     },
     "AgentActionProposalV1": {
       "oneOf": [

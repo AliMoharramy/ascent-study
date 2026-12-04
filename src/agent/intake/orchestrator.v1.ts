@@ -4,7 +4,7 @@ import { canonicalJsonV1 } from "@/agent/identity";
 import type { Db } from "@/db/client";
 import type { KeyProviderV1 } from "@/agent/crypto";
 import type { RunLeaseV1 } from "@/agent/state";
-import { claimAgentPlannerRequestV1, persistAgentIntakeResultV1 } from "@/agent/persistence";
+import { AgentPersistenceError, claimAgentIntakeProcessingV1, claimAgentPlannerRequestV1, persistAgentIntakeResultV1 } from "@/agent/persistence";
 import { agentReadRequestV1Schema, untrustedModelProposalV1Schema, utcDateTimeV1Schema, type AgentDataCategoryV1, type AgentPlanV1, type AgentReadRequestV1 } from "@/agent/contracts/v1";
 import {
   SyntheticAgentBudgetLedgerV1, estimateInputTokensConservativelyV1,
@@ -16,7 +16,7 @@ import {
 import {
   providerContextCategoriesV1, permittedContextCategoriesV1,
   evaluateIntakeProviderConsentV1,
-  type ProviderCallPolicyV1, type ProviderConsentReaderV1,
+  type ProviderCallPolicyV1, type ProviderCallPolicyReaderV1, type ProviderConsentReaderV1, type ProviderConsentSnapshotV1,
 } from "@/agent/intake/consent.v1";
 import {
   containsUnsafeBidiControlsV1, evidenceOccursInMessageV1, extractExplicitClockTimesV1,
@@ -28,12 +28,14 @@ import {
 } from "@/agent/intake/proposal.v1";
 import { resolveAgentReadRequestsV1, type AgentReadResolutionV1, type AgentReadServicesV1 } from "@/agent/intake/reads.v1";
 import type { AgentProviderContextFactV1, AgentProviderContextSourceV1 } from "@/agent/intake/context.v1";
+import { AgentIntakeDiagnosticErrorV1, type AgentIntakeDiagnosticCodeV1, failAgentIntakeV1 } from "@/agent/intake/diagnostics.v1";
 
 export const INTAKE_PROMPT_VERSION_V1 = "agent-intake-a1.2-v1";
 export const INTAKE_CATALOG_VERSION_V1 = "agent-tools-v1";
 export const INTAKE_OUTPUT_TOKEN_LIMIT_V1 = 700 as const;
 export const INTAKE_RUN_DEADLINE_MS_V1 = 30_000 as const;
 export const MAX_INTAKE_MESSAGE_BYTES_V1 = 8 * 1024;
+export const INTAKE_SCHEMA_AND_TRANSPORT_OVERHEAD_BYTES_V1 = 32 * 1024;
 const MAX_PROVIDER_OUTPUT_BYTES = 32 * 1024;
 
 /** Fail-closed defaults. A real adapter, independent budget approval and production key custody are absent. */
@@ -42,6 +44,7 @@ export const agentIntakeRuntimeDefaultsV1: ProviderCallPolicyV1 = Object.freeze(
   providerCallsEnabled: false,
   disableAll: true,
   provider: "unselected",
+  model: "unselected",
   purpose: "agent_intake_planning",
   policyVersion: "a1.2-unapproved",
 });
@@ -82,7 +85,7 @@ export type IntakeTelemetryEventV1 = {
   ownerId: string;
   runId: string;
   event: "planned" | "blocked";
-  reasonCode: string;
+  reasonCode: AgentIntakeDiagnosticCodeV1;
   provider: string;
   model: string;
   promptVersion: string;
@@ -97,7 +100,7 @@ export type IntakeTelemetryEventV1 = {
 
 export interface AgentIntakeResultV1 {
   kind: "planned" | "blocked";
-  code: string;
+  code: AgentIntakeDiagnosticCodeV1;
   plan: ValidatedIntakePlanV1 | null;
   reads: AgentReadResolutionV1[];
   budgetState: "not_requested" | "settled" | "uncertain" | "not_applicable";
@@ -111,7 +114,9 @@ export interface AgentIntakeDependenciesV1 {
   requestId: string;
   message: string;
   dateEnvironment: IntakeDateEnvironmentV1;
-  providerPolicy: ProviderCallPolicyV1;
+  providerPolicyReader: ProviderCallPolicyReaderV1;
+  /** Permission expiry and revocation use a trusted clock, separate from the semantic turn clock. */
+  securityNow?: () => string;
   consentReader: ProviderConsentReaderV1;
   contextSource: AgentProviderContextSourceV1;
   readServices: AgentReadServicesV1;
@@ -149,9 +154,14 @@ function aborted(signal: AbortSignal): void {
   if (signal.aborted) throw new DOMException("Intake deadline reached", "AbortError");
 }
 
-function classifyBlock(error: unknown): string {
+function classifyBlock(error: unknown): AgentIntakeDiagnosticCodeV1 {
+  if (error instanceof AgentIntakeDiagnosticErrorV1) return error.code;
+  if (error instanceof AgentPersistenceError) {
+    if (error.code === "stale_lease") return "stale_lease";
+    if (error.code === "planner_request_exhausted") return "planner_request_exhausted";
+    return "persistence_unavailable";
+  }
   if (error instanceof Error && error.name === "AbortError") return "deadline_or_cancelled";
-  if (error instanceof Error && /^[a-z0-9_]{1,60}$/u.test(error.message)) return error.message;
   return "intake_unavailable";
 }
 
@@ -161,8 +171,18 @@ function uniqueRequests(requests: readonly AgentReadRequestV1[]): AgentReadReque
   return [...unique.values()];
 }
 
-function factFromPlan(plan: AgentPlanV1, fields: readonly string[]): { value: string; quote: string } | null {
-  const fact = plan.facts.find((item) => fields.includes(item.field));
+function factFromPlan(plan: AgentPlanV1, fields: readonly string[], action?: AgentPlanV1["actionProposals"][number], actionCount = 1): { value: string; quote: string } | null {
+  const evidenceAliases: Record<string, readonly string[]> = {
+    gameDay: ["date"], localDate: ["date"], localStart: ["start", "startTime"], minutes: ["duration", "durationMinutes"],
+    subjectName: ["subject"], chapterName: ["chapter"], sourceName: ["testSource"],
+  };
+  const relatedFields = new Set(fields.flatMap((field) => [field, ...(evidenceAliases[field] ?? [])]));
+  const fact = plan.facts.find((item) => fields.includes(item.field) && (actionCount <= 1 || action?.evidence.some((evidence) => {
+    const actionQuote = normalizeForMatchingV1(evidence.quote);
+    const factQuote = normalizeForMatchingV1(item.evidenceQuote);
+    return relatedFields.has(evidence.field) && actionQuote.length > 0 && factQuote.length > 0 &&
+      (actionQuote.includes(factQuote) || factQuote.includes(actionQuote));
+  })));
   if (typeof fact?.value !== "string") return null;
   return { value: fact.value, quote: fact.evidenceQuote };
 }
@@ -172,10 +192,11 @@ function groundedName(value: { value: string; quote: string } | null, message: s
     normalizeForMatchingV1(value.quote).toLocaleLowerCase().includes(normalizeForMatchingV1(value.value).toLocaleLowerCase()));
 }
 
-function actionLocalDate(plan: AgentPlanV1, message: string, environment: IntakeDateEnvironmentV1): string | null {
-  const localDate = factFromPlan(plan, ["localDate"]);
-  const quote = localDate?.quote ?? plan.actionProposals.find((action) => action.actionType === "mutation.focus.manual_log")?.evidence
-    .find((evidence) => ["localDate", "gameDay", "date"].includes(evidence.field))?.quote ?? message;
+function actionLocalDate(plan: AgentPlanV1, message: string, environment: IntakeDateEnvironmentV1,
+  action?: AgentPlanV1["actionProposals"][number], actionCount = 1): string | null {
+  const localDate = factFromPlan(plan, ["localDate"], action, actionCount);
+  const quote = localDate?.quote ?? action?.evidence.find((evidence) => ["localDate", "gameDay", "date"].includes(evidence.field))?.quote ??
+    (actionCount <= 1 ? message : "");
   return resolveDateMentionV1(quote, environment)?.calendarDate ?? null;
 }
 
@@ -184,33 +205,36 @@ function deriveReadRequests(plan: AgentPlanV1, message: string, environment: Int
   const add = (request: AgentReadRequestV1) => requests.push(agentReadRequestV1Schema.parse(request));
 
   for (const request of plan.readRequests) {
-    if (request.toolId === "read.catalog_search" && !evidenceOccursInMessageV1(message, request.input.query)) throw new Error("read_descriptor_unanchored");
+    if (request.toolId === "read.catalog_search" && !evidenceOccursInMessageV1(message, request.input.query)) failAgentIntakeV1("read_descriptor_unanchored");
     if (request.toolId === "read.tests_day") {
       const groundedDay = resolveGameDayMentionV1(message, environment);
-      if (request.input.gameDay !== groundedDay) throw new Error("read_descriptor_unanchored");
+      if (request.input.gameDay !== groundedDay) failAgentIntakeV1("read_descriptor_unanchored");
     }
     if (request.toolId === "read.focus_sessions" || request.toolId === "read.capacity_plan") {
       const day = resolveGameDayMentionV1(message, environment) ?? actionLocalDate(plan, message, environment);
-      if (!day || request.input.fromDay > day || request.input.toDay < day) throw new Error("read_descriptor_unanchored");
+      if (!day || request.input.fromDay > day || request.input.toDay < day) failAgentIntakeV1("read_descriptor_unanchored");
     }
     if (request.toolId === "read.personal_tasks" && request.input.status && request.input.status !== "open" &&
-        !/(?:done|completed|finished|انجام\s*شده|تمام\s*شده)/iu.test(normalizeForMatchingV1(message))) throw new Error("read_descriptor_unanchored");
+        !/(?:done|completed|finished|انجام\s*شده|تمام\s*شده)/iu.test(normalizeForMatchingV1(message))) failAgentIntakeV1("read_descriptor_unanchored");
   }
 
+  const actionCount = plan.actionProposals.length;
   for (const action of plan.actionProposals) {
     if (action.actionType === "mutation.personal_task.create") {
       add({ toolId: "read.personal_tasks", input: { status: "open", limit: 20 } });
     }
     if (action.actionType === "mutation.tests.log") {
-      const quote = factFromPlan(plan, ["gameDay"])?.quote ?? action.evidence.find((evidence) => ["gameDay", "date"].includes(evidence.field))?.quote ?? message;
+      const quote = factFromPlan(plan, ["gameDay"], action, actionCount)?.quote ??
+        action.evidence.find((evidence) => ["gameDay", "date"].includes(evidence.field))?.quote ?? (actionCount === 1 ? message : "");
       const derivedDay = resolveGameDayMentionV1(quote, environment) ?? undefined;
       const day = action.fields.gameDay === undefined || action.fields.gameDay === derivedDay ? derivedDay : undefined;
       if (day) add({ toolId: "read.tests_day", input: { gameDay: day } });
     }
     if (action.actionType === "mutation.focus.manual_log") {
-      const derivedDate = actionLocalDate(plan, message, environment) ?? undefined;
+      const derivedDate = actionLocalDate(plan, message, environment, action, actionCount) ?? undefined;
       const localDate = action.fields.localDate === undefined || action.fields.localDate === derivedDate ? derivedDate : undefined;
-      const timeQuote = factFromPlan(plan, ["localStart"])?.quote ?? action.evidence.find((evidence) => evidence.field === "localStart")?.quote ?? message;
+      const timeQuote = factFromPlan(plan, ["localStart"], action, actionCount)?.quote ?? action.evidence.find((evidence) => evidence.field === "localStart")?.quote ??
+        (actionCount === 1 ? message : "");
       const times = extractExplicitClockTimesV1(timeQuote);
       const localStart = action.fields.localStart === undefined || times.includes(action.fields.localStart)
         ? action.fields.localStart ?? (times.length === 1 ? times[0] : undefined)
@@ -230,18 +254,65 @@ function deriveReadRequests(plan: AgentPlanV1, message: string, environment: Int
         ? [["test_source", ["sourceName"]], ["subject", ["subjectName"]], ["chapter", ["chapterName"]]]
         : [];
     for (const [entityType, fields] of names) {
-      const name = factFromPlan(plan, fields);
+      const name = factFromPlan(plan, fields, action, actionCount);
       if (groundedName(name, message)) add({ toolId: "read.catalog_search", input: { entityType, query: name.value, limit: 10 } });
     }
   }
 
   const deduped = uniqueRequests(requests);
-  if (deduped.length > 8) throw new Error("read_limit_exceeded");
+  if (deduped.length > 8) failAgentIntakeV1("read_limit_exceeded");
   return deduped;
 }
 
-function result(kind: AgentIntakeResultV1["kind"], code: string, plan: ValidatedIntakePlanV1 | null, reads: AgentReadResolutionV1[] = []): AgentIntakeResultV1 {
+function result(kind: AgentIntakeResultV1["kind"], code: AgentIntakeDiagnosticCodeV1, plan: ValidatedIntakePlanV1 | null, reads: AgentReadResolutionV1[] = []): AgentIntakeResultV1 {
   return { kind, code, plan, reads, budgetState: "not_requested", promptVersion: INTAKE_PROMPT_VERSION_V1, catalogVersion: INTAKE_CATALOG_VERSION_V1 };
+}
+
+type ConsentBoundaryV1 = { policy: ProviderCallPolicyV1; securityNow: string; consent: ProviderConsentSnapshotV1 };
+
+async function freshConsentBoundary(input: AgentIntakeDependenciesV1): Promise<ConsentBoundaryV1> {
+  const policy = await input.providerPolicyReader.read();
+  const securityNow = (input.securityNow ?? (() => new Date().toISOString()))();
+  if (!utcDateTimeV1Schema.safeParse(securityNow).success || !Number.isFinite(Date.parse(securityNow))) failAgentIntakeV1("date_environment_invalid");
+  const consent = await input.consentReader.read({ ownerId: input.ownerId, provider: policy.provider, purpose: policy.purpose,
+    now: securityNow, categories: providerContextCategoriesV1 });
+  return { policy, securityNow, consent };
+}
+
+function safePolicyCode(policy: ProviderCallPolicyV1, planner: AgentPlannerAdapterV1 | null): AgentIntakeDiagnosticCodeV1 | null {
+  if (policy.disableAll || !policy.enabled || !policy.providerCallsEnabled) return "provider_disabled";
+  if (!planner) return "provider_unavailable";
+  if (policy.purpose !== "agent_intake_planning" || planner.providerId !== policy.provider || planner.modelId !== policy.model) return "provider_policy_mismatch";
+  if (!policy.policyVersion || policy.policyVersion === "a1.2-unapproved") return "provider_policy_unapproved";
+  if (!/^[a-z0-9][a-z0-9._:/-]{0,79}$/u.test(policy.provider) || !/^[a-z0-9][a-z0-9._:/-]{0,119}$/u.test(policy.model)) {
+    return "provider_identity_invalid";
+  }
+  return null;
+}
+
+function sameAdmissionPolicyV1(left: ProviderCallPolicyV1, right: ProviderCallPolicyV1): boolean {
+  return canonicalJsonV1(left) === canonicalJsonV1(right);
+}
+
+function samePermissionVersionV1(left: ProviderConsentSnapshotV1, right: ProviderConsentSnapshotV1,
+  categories: readonly AgentDataCategoryV1[]): boolean {
+  const identity = (permission: ProviderConsentSnapshotV1["currentMessagePermission"]) => permission
+    ? { id: permission.id, grantVersion: permission.grantVersion, policyVersion: permission.policyVersion } : null;
+  if (canonicalJsonV1(identity(left.currentMessagePermission)) !== canonicalJsonV1(identity(right.currentMessagePermission))) return false;
+  return categories.every((category) => {
+    const current = right.categoryPermissions[category];
+    return !current || canonicalJsonV1(identity(left.categoryPermissions[category] ?? null)) === canonicalJsonV1(identity(current));
+  });
+}
+
+export function estimateAgentPlannerInputTokensV1(input: {
+  provider: string;
+  model: string;
+  request: Pick<AgentPlannerRequestV1, "promptVersion" | "catalogVersion" | "systemPrompt" | "message" | "context">;
+}): number {
+  const serializedBound = canonicalJsonV1({ provider: input.provider, model: input.model, ...input.request,
+    maxOutputTokens: INTAKE_OUTPUT_TOKEN_LIMIT_V1, responseSchemaId: "untrusted_model_proposal.v1" });
+  return estimateInputTokensConservativelyV1(Buffer.byteLength(serializedBound, "utf8") + INTAKE_SCHEMA_AND_TRANSPORT_OVERHEAD_BYTES_V1);
 }
 
 /** One consented planning request, bounded local reads, strict server validation, and no domain writer. */
@@ -258,13 +329,14 @@ export async function planAgentIntakeV1(input: AgentIntakeDependenciesV1): Promi
   let reservationStatus: IntakeTelemetryEventV1["reservationStatus"] = "not_requested";
   let durableBudgetState: AgentIntakeResultV1["budgetState"] = "not_requested";
   let requestStarted = false;
+  let providerResponseReceived = false;
   let budgetFinalized = false;
   const usageState: { value: ProviderUsageV1 | null } = { value: null };
   let readCount = 0;
   let intentCount = 0;
-  const provider = input.planner?.providerId ?? input.providerPolicy.provider;
-  const model = input.planner?.modelId ?? "unselected";
-  let reasonCode = "intake_unavailable";
+  let provider = "unselected";
+  let model = "unselected";
+  let reasonCode: AgentIntakeDiagnosticCodeV1 = "intake_unavailable";
   let finalResult: AgentIntakeResultV1 = result("blocked", reasonCode, null);
 
   const finishUsage = (reported: ProviderUsageV1 | null) => {
@@ -287,66 +359,70 @@ export async function planAgentIntakeV1(input: AgentIntakeDependenciesV1): Promi
   };
 
   const operation = async (): Promise<AgentIntakeResultV1> => {
-    if (!input.ownerId || !input.runId || !input.requestId) throw new Error("intake_identity_invalid");
-    if (!input.message.trim() || Buffer.byteLength(input.message, "utf8") > MAX_INTAKE_MESSAGE_BYTES_V1) throw new Error("message_size_invalid");
-    if (containsUnsafeBidiControlsV1(input.message)) throw new Error("unsafe_bidi_control");
+    if (!input.ownerId || !input.runId || !input.requestId) failAgentIntakeV1("intake_identity_invalid");
+    if (!input.message.trim() || Buffer.byteLength(input.message, "utf8") > MAX_INTAKE_MESSAGE_BYTES_V1) failAgentIntakeV1("message_size_invalid");
+    if (containsUnsafeBidiControlsV1(input.message)) failAgentIntakeV1("unsafe_bidi_control");
     if (!utcDateTimeV1Schema.safeParse(input.dateEnvironment.now).success || !Number.isFinite(Date.parse(input.dateEnvironment.now)) ||
-        !Number.isInteger(input.dateEnvironment.rolloverHour) || input.dateEnvironment.rolloverHour < 0 || input.dateEnvironment.rolloverHour > 23) throw new Error("date_environment_invalid");
+        !Number.isInteger(input.dateEnvironment.rolloverHour) || input.dateEnvironment.rolloverHour < 0 || input.dateEnvironment.rolloverHour > 23) failAgentIntakeV1("date_environment_invalid");
     try { new Intl.DateTimeFormat("en-US", { timeZone: input.dateEnvironment.timeZone }).format(new Date(input.dateEnvironment.now)); }
-    catch { throw new Error("date_environment_invalid"); }
-    if (input.readServices.now !== input.dateEnvironment.now) throw new Error("read_clock_mismatch");
-    if (input.providerPolicy.disableAll || !input.providerPolicy.enabled || !input.providerPolicy.providerCallsEnabled) { durableBudgetState = "not_applicable"; return result("blocked", "provider_disabled", null); }
-    if (!input.planner) { durableBudgetState = "not_applicable"; return result("blocked", "provider_unavailable", null); }
-    if (input.planner.providerId !== input.providerPolicy.provider) { durableBudgetState = "not_applicable"; return result("blocked", "provider_policy_mismatch", null); }
-    if (!input.providerPolicy.policyVersion || input.providerPolicy.policyVersion === "a1.2-unapproved") { durableBudgetState = "not_applicable"; return result("blocked", "provider_policy_unapproved", null); }
-    if (input.planner.modelId.length > 120 || input.planner.providerId.length > 80) { durableBudgetState = "not_applicable"; return result("blocked", "provider_identity_invalid", null); }
+    catch { failAgentIntakeV1("date_environment_invalid"); }
+    if (input.readServices.now !== input.dateEnvironment.now) failAgentIntakeV1("read_clock_mismatch");
+    const firstBoundary = await freshConsentBoundary(input);
+    provider = /^[a-z0-9][a-z0-9._:/-]{0,79}$/u.test(firstBoundary.policy.provider) ? firstBoundary.policy.provider : "unselected";
+    model = /^[a-z0-9][a-z0-9._:/-]{0,119}$/u.test(firstBoundary.policy.model) ? firstBoundary.policy.model : "unselected";
+    const firstPolicyError = safePolicyCode(firstBoundary.policy, input.planner);
+    if (firstPolicyError) { durableBudgetState = "not_applicable"; return result("blocked", firstPolicyError, null); }
     aborted(controller.signal);
 
-    const consentInput = { ownerId: input.ownerId, provider: input.providerPolicy.provider, purpose: input.providerPolicy.purpose,
-      now: input.dateEnvironment.now, categories: providerContextCategoriesV1 };
-    const firstConsent = await input.consentReader.read(consentInput);
-    aborted(controller.signal);
-    if (!currentMessageSharingAllowedV1({ ownerId: input.ownerId, now: input.dateEnvironment.now, snapshot: firstConsent, providerPolicy: input.providerPolicy })) {
+    if (!currentMessageSharingAllowedV1({ ownerId: input.ownerId, now: firstBoundary.securityNow,
+      snapshot: firstBoundary.consent, providerPolicy: firstBoundary.policy })) {
       return result("blocked", "current_message_consent_required", null);
     }
-
-    const allowedCategories = permittedContextCategoriesV1({ ownerId: input.ownerId, now: input.dateEnvironment.now,
-      snapshot: firstConsent, providerPolicy: input.providerPolicy });
+    const allowedCategories = permittedContextCategoriesV1({ ownerId: input.ownerId, now: firstBoundary.securityNow,
+      snapshot: firstBoundary.consent, providerPolicy: firstBoundary.policy });
     let contextFacts: AgentProviderContextFactV1[] = [];
     if (allowedCategories.length) contextFacts = await input.contextSource.load({ ownerId: input.ownerId,
       categories: validateContextCategoriesV1(allowedCategories), now: input.dateEnvironment.now, signal: controller.signal });
     aborted(controller.signal);
-    const firstContext = buildAgentProviderContextV1({ ownerId: input.ownerId, now: input.dateEnvironment.now,
-      consent: firstConsent, providerPolicy: input.providerPolicy, facts: contextFacts });
 
-    // Re-read consent immediately before serialization and provider I/O; category revocations strip those facts.
-    const finalConsent = await input.consentReader.read(consentInput);
+    const budgetBoundary = await freshConsentBoundary(input);
     aborted(controller.signal);
-    if (!currentMessageSharingAllowedV1({ ownerId: input.ownerId, now: input.dateEnvironment.now, snapshot: finalConsent, providerPolicy: input.providerPolicy })) {
+    const budgetPolicyError = safePolicyCode(budgetBoundary.policy, input.planner);
+    if (budgetPolicyError) { durableBudgetState = "not_applicable"; return result("blocked", budgetPolicyError, null); }
+    if (!sameAdmissionPolicyV1(firstBoundary.policy, budgetBoundary.policy)) {
+      durableBudgetState = "not_applicable";
+      return result("blocked", "provider_policy_changed", null);
+    }
+    if (!currentMessageSharingAllowedV1({ ownerId: input.ownerId, now: budgetBoundary.securityNow,
+      snapshot: budgetBoundary.consent, providerPolicy: budgetBoundary.policy })) {
       return result("blocked", "current_message_consent_required", null);
     }
-    const context = buildAgentProviderContextV1({ ownerId: input.ownerId, now: input.dateEnvironment.now,
-      consent: finalConsent, providerPolicy: input.providerPolicy, facts: firstContext.facts });
-    const requiredCategories = [...new Set(context.facts.map((fact) => fact.dataCategory))] as AgentDataCategoryV1[];
-    if (!evaluateIntakeProviderConsentV1({ ownerId: input.ownerId, now: input.dateEnvironment.now,
-      snapshot: finalConsent, providerPolicy: input.providerPolicy, requiredCategories }).allowed) throw new Error("context_consent_changed");
-
+    const budgetContext = buildAgentProviderContextV1({ ownerId: input.ownerId, now: budgetBoundary.securityNow,
+      consent: budgetBoundary.consent, providerPolicy: budgetBoundary.policy, facts: contextFacts });
     const providerRequest: Pick<AgentPlannerRequestV1, "promptVersion" | "catalogVersion" | "systemPrompt" | "message" | "context"> = {
       promptVersion: INTAKE_PROMPT_VERSION_V1, catalogVersion: INTAKE_CATALOG_VERSION_V1,
-      systemPrompt: baseSystemPrompt, message: input.message, context,
+      systemPrompt: baseSystemPrompt, message: input.message, context: budgetContext,
     };
-    const serializedPrompt = canonicalJsonV1(providerRequest);
-    const estimatedInputTokens = estimateInputTokensConservativelyV1(Buffer.byteLength(serializedPrompt, "utf8"));
+    const estimatedInputTokens = estimateAgentPlannerInputTokensV1({ provider: budgetBoundary.policy.provider,
+      model: budgetBoundary.policy.model, request: providerRequest });
     const currentGameDay = gameDay(new Date(input.dateEnvironment.now), input.dateEnvironment.timeZone, input.dateEnvironment.rolloverHour);
     const budget = input.budget.reserve({ ownerId: input.ownerId, requestId: input.requestId, gameDay: currentGameDay, estimatedInputTokens });
-    if (budget.kind !== "reserved") { durableBudgetState = "not_applicable"; return result("blocked", budget.kind === "exhausted" ? `budget_${budget.reason}` : "budget_duplicate_request", null); }
-    reservation = budget.reservation;
+    if (budget.kind !== "reserved") {
+      durableBudgetState = "not_applicable";
+      const exhaustedCodes = {
+        daily_requests: "budget_daily_requests", monthly_requests: "budget_monthly_requests", daily_tokens: "budget_daily_tokens",
+        monthly_tokens: "budget_monthly_tokens", daily_cost: "budget_daily_cost", monthly_cost: "budget_monthly_cost",
+      } as const;
+      return result("blocked", budget.kind === "exhausted" ? exhaustedCodes[budget.reason] : "budget_duplicate_request", null);
+    }
+    const activeReservation = budget.reservation;
+    reservation = activeReservation;
     reservationStatus = "reserved";
     aborted(controller.signal);
 
     try { await input.claimPlannerRequest(); }
     catch (error) {
-      input.budget.release(reservation.id);
+      input.budget.release(activeReservation.id);
       reservationStatus = "released";
       durableBudgetState = "not_requested";
       reservation = null;
@@ -354,29 +430,55 @@ export async function planAgentIntakeV1(input: AgentIntakeDependenciesV1): Promi
     }
     aborted(controller.signal);
 
-    // The durable claim may wait on the owner lock. Read consent again after it completes so
-    // a revocation while admission is in flight cannot be followed by a provider request.
-    const admissionConsent = await input.consentReader.read(consentInput);
+    // This fresh consent/policy read is the admission linearization point. A revocation committed before it is observed;
+    // a later revocation follows admission. The claim and each read finish before plan(); no DB lock spans provider I/O.
+    const admissionBoundary = await freshConsentBoundary(input);
+    const admissionPolicyError = safePolicyCode(admissionBoundary.policy, input.planner);
+    if (admissionPolicyError) {
+      input.budget.release(activeReservation.id); reservationStatus = "released"; durableBudgetState = "not_requested"; reservation = null;
+      return result("blocked", admissionPolicyError, null);
+    }
+    if (!sameAdmissionPolicyV1(budgetBoundary.policy, admissionBoundary.policy)) {
+      input.budget.release(activeReservation.id); reservationStatus = "released"; durableBudgetState = "not_requested"; reservation = null;
+      return result("blocked", "provider_policy_changed", null);
+    }
     aborted(controller.signal);
-    if (!currentMessageSharingAllowedV1({ ownerId: input.ownerId, now: input.dateEnvironment.now,
-      snapshot: admissionConsent, providerPolicy: input.providerPolicy })) {
-      input.budget.release(reservation.id);
+    if (!currentMessageSharingAllowedV1({ ownerId: input.ownerId, now: admissionBoundary.securityNow,
+      snapshot: admissionBoundary.consent, providerPolicy: admissionBoundary.policy })) {
+      input.budget.release(activeReservation.id);
       reservationStatus = "released";
       durableBudgetState = "not_requested";
       reservation = null;
       return result("blocked", "current_message_consent_required", null);
     }
-    const admittedContext = buildAgentProviderContextV1({ ownerId: input.ownerId, now: input.dateEnvironment.now,
-      consent: admissionConsent, providerPolicy: input.providerPolicy, facts: firstContext.facts });
+    // Use only facts included in the reserved payload. A later regrant cannot add a category at dispatch.
+    const admittedContext = buildAgentProviderContextV1({ ownerId: input.ownerId, now: admissionBoundary.securityNow,
+      consent: admissionBoundary.consent, providerPolicy: admissionBoundary.policy, facts: budgetContext.facts });
+    const budgetCategories = [...new Set(budgetContext.facts.map((fact) => fact.dataCategory))] as AgentDataCategoryV1[];
+    if (!samePermissionVersionV1(budgetBoundary.consent, admissionBoundary.consent, budgetCategories)) {
+      input.budget.release(activeReservation.id); reservationStatus = "released"; durableBudgetState = "not_requested"; reservation = null;
+      return result("blocked", "context_consent_changed", null);
+    }
     const admittedCategories = [...new Set(admittedContext.facts.map((fact) => fact.dataCategory))] as AgentDataCategoryV1[];
-    if (!evaluateIntakeProviderConsentV1({ ownerId: input.ownerId, now: input.dateEnvironment.now,
-      snapshot: admissionConsent, providerPolicy: input.providerPolicy, requiredCategories: admittedCategories }).allowed) {
-      throw new Error("context_consent_changed");
+    if (!evaluateIntakeProviderConsentV1({ ownerId: input.ownerId, now: admissionBoundary.securityNow,
+      snapshot: admissionBoundary.consent, providerPolicy: admissionBoundary.policy, requiredCategories: admittedCategories }).allowed) {
+      failAgentIntakeV1("context_consent_changed");
+    }
+    const admittedRequest = { ...providerRequest, context: admittedContext };
+    const admittedInputTokens = estimateAgentPlannerInputTokensV1({ provider: admissionBoundary.policy.provider,
+      model: admissionBoundary.policy.model, request: admittedRequest });
+    if (admittedInputTokens > activeReservation.reservedInputTokens) {
+      input.budget.release(activeReservation.id);
+      reservationStatus = "released";
+      durableBudgetState = "not_requested";
+      reservation = null;
+      return result("blocked", "budget_payload_exceeded", null);
     }
 
     requestStarted = true;
-    const providerResponse = await input.planner!.plan({ ...providerRequest, context: admittedContext,
+    const providerResponse = await input.planner!.plan({ ...admittedRequest,
       maxOutputTokens: INTAKE_OUTPUT_TOKEN_LIMIT_V1, responseSchema: responseTextSchema, signal: controller.signal });
+    providerResponseReceived = true;
     aborted(controller.signal);
     if (!providerResponse || (providerResponse.kind !== "output" && providerResponse.kind !== "refused")) {
       markUncertain();
@@ -417,7 +519,7 @@ export async function planAgentIntakeV1(input: AgentIntakeDependenciesV1): Promi
       reservation = null;
     }
     markUncertain();
-    reasonCode = timedOut ? "deadline_exceeded" : classifyBlock(error);
+    reasonCode = requestStarted && !providerResponseReceived ? "provider_outcome_unknown" : timedOut ? "deadline_exceeded" : classifyBlock(error);
     finalResult = result("blocked", reasonCode, null);
     return finalResult;
   } finally {
@@ -434,7 +536,7 @@ export async function planAgentIntakeV1(input: AgentIntakeDependenciesV1): Promi
   }
 }
 
-export type PersistedAgentIntakeInputV1 = Omit<AgentIntakeDependenciesV1, "claimPlannerRequest" | "ownerId" | "runId"> & {
+export type PersistedAgentIntakeInputV1 = Omit<AgentIntakeDependenciesV1, "claimPlannerRequest" | "ownerId" | "runId" | "requestId" | "message"> & {
   db: Db;
   keys: KeyProviderV1;
   lease: RunLeaseV1;
@@ -442,27 +544,50 @@ export type PersistedAgentIntakeInputV1 = Omit<AgentIntakeDependenciesV1, "claim
   now(): string;
 };
 
+export type PersistedAgentIntakeResultV1 =
+  | { kind: "processed"; result: AgentIntakeResultV1 }
+  | { kind: "owned_failure"; result: AgentIntakeResultV1 }
+  | { kind: "duplicate_processing" }
+  | { kind: "stale_worker" }
+  | { kind: "in_progress"; status: "queued" | "running" }
+  | { kind: "completed_result"; status: string; content: string }
+  | { kind: "provider_outcome_unknown" }
+  | { kind: "turn_unavailable"; reason: "missing" | "redacted" | "expired" | "mismatch" };
+
 /** Durable adapter for A1.1 run/message state. It creates no action, approval, receipt, or domain write. */
-export async function processPersistedAgentIntakeV1(input: PersistedAgentIntakeInputV1): Promise<AgentIntakeResultV1> {
-  const planResult = await planAgentIntakeV1({ ...input, ownerId: input.lease.ownerId, runId: input.lease.runId,
+export async function processPersistedAgentIntakeV1(input: PersistedAgentIntakeInputV1): Promise<PersistedAgentIntakeResultV1> {
+  const ownership = await claimAgentIntakeProcessingV1({ db: input.db, lease: input.lease, now: input.now(), keys: input.keys });
+  if (ownership.kind !== "claimed") return ownership;
+  const activeLease = ownership.lease;
+  const planResult = await planAgentIntakeV1({ ...input, ownerId: activeLease.ownerId, runId: activeLease.runId,
+    requestId: ownership.requestId, message: ownership.message,
     claimPlannerRequest: async () => {
       const planner = input.planner;
-      if (!planner) throw new Error("provider_unavailable");
-      await claimAgentPlannerRequestV1({ db: input.db, lease: input.lease, now: input.now(), provider: planner.providerId, model: planner.modelId });
+      if (!planner) failAgentIntakeV1("provider_unavailable");
+      await claimAgentPlannerRequestV1({ db: input.db, lease: activeLease, now: input.now(), provider: planner.providerId, model: planner.modelId });
     },
   });
+  if (planResult.code === "planner_request_exhausted") return { kind: "duplicate_processing" };
+  if (planResult.code === "stale_lease") return { kind: "stale_worker" };
   let durableResult = planResult;
   let content = JSON.stringify({ schemaVersion: 1, kind: "agent_intake_result", result: durableResult });
   const resolvedReadCount = planResult.reads.length;
   if (Buffer.byteLength(content, "utf8") > 48 * 1024) {
     durableResult = result("blocked", "intake_result_too_large", null);
+    durableResult.budgetState = planResult.budgetState;
     content = JSON.stringify({ schemaVersion: 1, kind: "agent_intake_result", result: durableResult });
   }
-  const state = durableResult.kind === "blocked" ? "failed" : durableResult.plan?.proposals.length ? "awaiting_user" : "completed";
-  await persistAgentIntakeResultV1({ db: input.db, lease: input.lease, messageId: input.assistantMessageId, content,
-    now: input.now(), status: state, readResolutionCount: resolvedReadCount,
-    budgetState: durableResult.budgetState, failureCode: durableResult.kind === "blocked" ? durableResult.code : null, keys: input.keys });
-  return durableResult;
+  const state = durableResult.code === "provider_outcome_unknown" ? "outcome_unknown"
+    : durableResult.kind === "blocked" ? "failed" : durableResult.plan?.proposals.length ? "awaiting_user" : "completed";
+  try {
+    await persistAgentIntakeResultV1({ db: input.db, lease: activeLease, messageId: input.assistantMessageId, content,
+      now: input.now(), status: state, readResolutionCount: resolvedReadCount,
+      budgetState: durableResult.budgetState, failureCode: durableResult.kind === "blocked" ? durableResult.code : null, keys: input.keys });
+  } catch (error) {
+    if (error instanceof AgentPersistenceError && error.code === "stale_lease") return { kind: "stale_worker" };
+    return { kind: "owned_failure", result: result("blocked", "persistence_unavailable", null) };
+  }
+  return durableResult.kind === "planned" ? { kind: "processed", result: durableResult } : { kind: "owned_failure", result: durableResult };
 }
 
 /** Tests must opt into this ephemeral ledger explicitly; never used as a production fallback. */

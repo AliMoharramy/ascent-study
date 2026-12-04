@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import toolCatalogJson from "../../docs/agentic-ascent/tool-catalog.v1.json";
+import toolCatalogSchemaJson from "../../docs/agentic-ascent/tool-catalog.v1.schema.json";
 import {
+  agentActionProposalV1Schema,
+  agentDataCategoryV1Schema,
   actionExecutionResultV1Schema,
   agentApprovalV1Schema,
   agentPermissionV1Schema,
@@ -45,6 +48,8 @@ import {
 import { agentAuditEventV1Schema } from "@/agent/telemetry";
 
 type Catalog = {
+  $id: string;
+  sharingCategories: string[];
   tools: Array<{
     id: string;
     inputSchema: { $ref: string };
@@ -133,6 +138,23 @@ describe("A1.1 versioned contract foundation", () => {
       expect(catalog.definitions[tool.inputSchema.$ref.replace("#/definitions/", "")]).toBeDefined();
       expect(catalog.definitions[tool.outputSchema.$ref.replace("#/definitions/", "")]).toBeDefined();
     }
+  });
+
+  it("keeps sharing-category JSON Schema and incomplete task proposals in parity with runtime Zod contracts", () => {
+    const categories = [...agentDataCategoryV1Schema.options];
+    const definitions = catalog.definitions as Record<string, unknown>;
+    const schema = toolCatalogSchemaJson as { required: string[]; properties: Record<string, unknown>; definitions: Record<string, unknown> };
+    expect(catalog.$id).toBe("https://ascent-study.invalid/schemas/agentic-ascent-tool-catalog-v1.json");
+    expect(catalog.sharingCategories).toEqual(categories);
+    expect(definitions.AgentDataCategoryV1).toEqual({ type: "string", enum: categories });
+    expect(schema.required).toContain("sharingCategories");
+    expect(schema.properties.sharingCategories).toMatchObject({ type: "array", uniqueItems: true, items: { $ref: "#/definitions/AgentDataCategoryV1" } });
+    expect(schema.definitions.AgentDataCategoryV1).toEqual({ type: "string", enum: categories });
+
+    expect(definitions.PersonalTaskCreateProposalInputV1).toMatchObject({ type: "object", required: [] });
+    expect(definitions.TaskCreateInput).toMatchObject({ type: "object", required: ["title"] });
+    expect(agentActionProposalV1Schema.safeParse({ actionType: "mutation.personal_task.create", fields: {},
+      evidence: [{ field: "intent", quote: "Add a task" }], missingRequiredFields: ["title"] }).success).toBe(true);
   });
 
   it("parses every synthetic proposal and command/receipt pair in the 42-case corpus", () => {

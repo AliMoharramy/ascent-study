@@ -22,8 +22,14 @@ export interface ProviderCallPolicyV1 {
   providerCallsEnabled: boolean;
   disableAll: boolean;
   provider: string;
+  model: string;
   purpose: string;
   policyVersion: string;
+}
+
+/** Supplies the current server-owned provider policy for each admission boundary read. */
+export interface ProviderCallPolicyReaderV1 {
+  read(): Promise<ProviderCallPolicyV1>;
 }
 
 function parsePermission(row: typeof agentPermissions.$inferSelect, ownerId: string): AgentPermissionV1 | null {

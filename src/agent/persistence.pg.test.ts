@@ -10,6 +10,7 @@ import {
   admitAgentRunV1,
   claimAgentRunLeaseV1,
   claimAgentPlannerRequestV1,
+  canonicalFingerprintInputV1,
   createAgentActionV1,
   createAgentConversationV1,
   createAgentMessageV1,
@@ -132,18 +133,20 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
 
   it("stores the intake turn once, claims one planner request, and replays its encrypted result by owner", async () => {
     await conversation("conversation-intake-durable");
+    const storedMessage = "Keep the exact Persian input: امروز ۴۵ دقیقه.";
+    const fingerprint = canonicalFingerprintInputV1({ clientRequestId: "request-intake-durable", message: storedMessage });
     const admission = await admitAgentRunV1({
       db: testDb.db, ownerId, runId: "run-intake-durable", conversationId: "conversation-intake-durable",
-      clientRequestId: "request-intake-durable", requestFingerprintEnvelope: await requestEnvelope("run-intake-durable", "intake-fingerprint"),
+      clientRequestId: "request-intake-durable", requestFingerprintEnvelope: await requestEnvelope("run-intake-durable", fingerprint),
       intentVersion: "intake-v1", catalogVersion: "catalog-v1", now, keys,
-      initialUserMessage: { messageId: "message-intake-user", content: "Keep the exact Persian input: امروز ۴۵ دقیقه." },
+      initialUserMessage: { messageId: "message-intake-user", content: storedMessage },
     });
     expect(admission).toEqual({ kind: "created", runId: "run-intake-durable" });
     await expect(admitAgentRunV1({
       db: testDb.db, ownerId, runId: "run-intake-replay", conversationId: "conversation-intake-durable",
-      clientRequestId: "request-intake-durable", requestFingerprintEnvelope: await requestEnvelope("run-intake-replay", "intake-fingerprint"),
+      clientRequestId: "request-intake-durable", requestFingerprintEnvelope: await requestEnvelope("run-intake-replay", fingerprint),
       intentVersion: "intake-v1", catalogVersion: "catalog-v1", now, keys,
-      initialUserMessage: { messageId: "message-intake-duplicate", content: "This replay must not be stored." },
+      initialUserMessage: { messageId: "message-intake-duplicate", content: storedMessage },
     })).resolves.toMatchObject({ kind: "replay", runId: "run-intake-durable" });
     const messages = await testDb.query<{ id: string; role: string; content_envelope: string }>(
       "SELECT id,role,content_envelope FROM agent_messages WHERE user_id=$1 AND run_id=$2 ORDER BY created_at,id", [ownerId, "run-intake-durable"],
@@ -151,6 +154,14 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
     expect(messages.rows).toHaveLength(1);
     expect(messages.rows[0]).toMatchObject({ id: "message-intake-user", role: "user" });
     expect(messages.rows[0]!.content_envelope).not.toContain("۴۵ دقیقه");
+
+    await expect(admitAgentRunV1({
+      db: testDb.db, ownerId, runId: "run-intake-altered", conversationId: "conversation-intake-durable",
+      clientRequestId: "request-intake-durable", requestFingerprintEnvelope: await requestEnvelope("run-intake-altered",
+        canonicalFingerprintInputV1({ clientRequestId: "request-intake-durable", message: "altered message" })),
+      intentVersion: "intake-v1", catalogVersion: "catalog-v1", now, keys,
+      initialUserMessage: { messageId: "message-intake-altered", content: "altered message" },
+    })).rejects.toMatchObject({ code: "idempotency_conflict" });
 
     const lease = await claimAgentRunLeaseV1({ db: testDb.db, ownerId, runId: "run-intake-durable", now });
     expect(lease).not.toBeNull();
