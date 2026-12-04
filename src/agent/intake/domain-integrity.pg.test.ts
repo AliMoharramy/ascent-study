@@ -11,7 +11,7 @@ import {
 } from "@/agent/persistence";
 import { createPostgresProviderConsentReaderV1 } from "@/agent/intake/consent.v1";
 import { createPostgresAgentProviderContextSourceV1 } from "@/agent/intake/context.v1";
-import { createSyntheticIntakeBudgetV1, processPersistedAgentIntakeV1, type AgentPlannerAdapterV1 } from "@/agent/intake/orchestrator.v1";
+import { createSyntheticIntakeBudgetV1, processPersistedAgentIntakeV1, type AgentPlannerAdapterV1, type IntakeTelemetryEventV1 } from "@/agent/intake/orchestrator.v1";
 import { createPostgresAgentReadServicesV1 } from "@/agent/intake/reads.v1";
 
 const ownerId = "agent-intake-domain-owner";
@@ -76,8 +76,10 @@ describe("A1.2 intake PostgreSQL domain integrity (disposable database only)", (
         return { kind: "output", usage: { inputTokens: 100, outputTokens: 30 }, output: taskProposalPlan };
       },
     };
-    const processed = await processRun({ runId: "run-intake-read-plan", requestId: "request-intake-read-plan", planner });
-    expect(processed).toMatchObject({ kind: "planned", code: "planned" });
+    let planningTelemetry: IntakeTelemetryEventV1 | null = null;
+    const processed = await processRun({ runId: "run-intake-read-plan", requestId: "request-intake-read-plan", planner,
+      onTelemetry: (event) => { planningTelemetry = event; } });
+    expect(processed, JSON.stringify({ providerCalls, plannedContextFields, planningTelemetry })).toMatchObject({ kind: "planned", code: "planned" });
     expect(processed.reads.map((read) => read.toolId)).toEqual(["read.today_context", "read.personal_tasks"]);
     expect(processed.reads[0]).toMatchObject({ summary: { recordedFocusMinutes: 45, openTaskCount: 1 } });
     expect(processed.reads[1]).toMatchObject({ records: [{ title: "Synthetic open task", status: "open" }] });
@@ -195,6 +197,7 @@ describe("A1.2 intake PostgreSQL domain integrity (disposable database only)", (
     requestId: string;
     planner: AgentPlannerAdapterV1;
     signal?: AbortSignal;
+    onTelemetry?: (event: IntakeTelemetryEventV1) => void;
   }) {
     const admission = await admitAgentRunV1({
       db: testDb.db, ownerId, runId: input.runId, conversationId, clientRequestId: input.requestId,
@@ -219,7 +222,7 @@ describe("A1.2 intake PostgreSQL domain integrity (disposable database only)", (
         dailyCostLimitMicroUsd: 1_000_000, monthlyCostLimitMicroUsd: 5_000_000, maxOutputTokens: 700,
         inputMicroUsdPerThousandTokens: 1_000, outputMicroUsdPerThousandTokens: 2_000,
       }),
-      planner: input.planner, signal: input.signal,
+      planner: input.planner, signal: input.signal, onTelemetry: input.onTelemetry,
     });
   }
 });
