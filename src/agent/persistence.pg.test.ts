@@ -9,6 +9,7 @@ import {
   approvePresentedActionV1,
   admitAgentRunV1,
   claimAgentRunLeaseV1,
+  claimAgentPlannerRequestV1,
   createAgentActionV1,
   createAgentConversationV1,
   createAgentMessageV1,
@@ -16,6 +17,8 @@ import {
   exportAgentDataV1,
   inspectAgentOperationV1,
   processAgentRetentionBatchV1,
+  persistAgentIntakeResultV1,
+  readAgentRunResultV1,
   redactAgentConversationV1,
   recordActionPresentationV1,
   revokeAgentPermissionV1,
@@ -125,6 +128,47 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
       .resolves.toMatchObject({ kind: "replay", runId: "run-original", status: "queued" });
     await expect(admit("run-attempt-3", "conversation-replay", "request-stable", "changed-content"))
       .rejects.toMatchObject({ code: "idempotency_conflict" });
+  });
+
+  it("stores the intake turn once, claims one planner request, and replays its encrypted result by owner", async () => {
+    await conversation("conversation-intake-durable");
+    const admission = await admitAgentRunV1({
+      db: testDb.db, ownerId, runId: "run-intake-durable", conversationId: "conversation-intake-durable",
+      clientRequestId: "request-intake-durable", requestFingerprintEnvelope: await requestEnvelope("run-intake-durable", "intake-fingerprint"),
+      intentVersion: "intake-v1", catalogVersion: "catalog-v1", now, keys,
+      initialUserMessage: { messageId: "message-intake-user", content: "Keep the exact Persian input: امروز ۴۵ دقیقه." },
+    });
+    expect(admission).toEqual({ kind: "created", runId: "run-intake-durable" });
+    await expect(admitAgentRunV1({
+      db: testDb.db, ownerId, runId: "run-intake-replay", conversationId: "conversation-intake-durable",
+      clientRequestId: "request-intake-durable", requestFingerprintEnvelope: await requestEnvelope("run-intake-replay", "intake-fingerprint"),
+      intentVersion: "intake-v1", catalogVersion: "catalog-v1", now, keys,
+      initialUserMessage: { messageId: "message-intake-duplicate", content: "This replay must not be stored." },
+    })).resolves.toMatchObject({ kind: "replay", runId: "run-intake-durable" });
+    const messages = await testDb.query<{ id: string; role: string; content_envelope: string }>(
+      "SELECT id,role,content_envelope FROM agent_messages WHERE user_id=$1 AND run_id=$2 ORDER BY created_at,id", [ownerId, "run-intake-durable"],
+    );
+    expect(messages.rows).toHaveLength(1);
+    expect(messages.rows[0]).toMatchObject({ id: "message-intake-user", role: "user" });
+    expect(messages.rows[0]!.content_envelope).not.toContain("۴۵ دقیقه");
+
+    const lease = await claimAgentRunLeaseV1({ db: testDb.db, ownerId, runId: "run-intake-durable", now });
+    expect(lease).not.toBeNull();
+    await claimAgentPlannerRequestV1({ db: testDb.db, lease: lease!, now, provider: "synthetic-provider", model: "synthetic-model" });
+    await expect(claimAgentPlannerRequestV1({ db: testDb.db, lease: lease!, now, provider: "synthetic-provider", model: "synthetic-model" }))
+      .rejects.toMatchObject({ code: "planner_request_exhausted" });
+    const responseContent = JSON.stringify({ schemaVersion: 1, kind: "agent_intake_result", result: { code: "clarification_required" } });
+    await persistAgentIntakeResultV1({ db: testDb.db, lease: lease!, messageId: "message-intake-assistant", content: responseContent,
+      now, status: "awaiting_user", readResolutionCount: 2, budgetState: "settled", keys });
+
+    await expect(readAgentRunResultV1({ db: testDb.db, ownerId, runId: "run-intake-durable", now, keys }))
+      .resolves.toEqual({ kind: "result", runId: "run-intake-durable", status: "awaiting_user", content: responseContent });
+    await expect(readAgentRunResultV1({ db: testDb.db, ownerId: otherOwnerId, runId: "run-intake-durable", now, keys }))
+      .resolves.toEqual({ kind: "unavailable", runId: "run-intake-durable", status: null });
+    const run = await testDb.query<{ status: string; planner_request_count: number; read_resolution_count: number; write_action_count: number; budget_state: string }>(
+      "SELECT status,planner_request_count,read_resolution_count,write_action_count,budget_state FROM agent_runs WHERE user_id=$1 AND id=$2", [ownerId, "run-intake-durable"],
+    );
+    expect(run.rows[0]).toEqual({ status: "awaiting_user", planner_request_count: 1, read_resolution_count: 2, write_action_count: 0, budget_state: "settled" });
   });
 
   it("keeps a retained request key closed after fingerprint retention and exports only the authenticated owner", async () => {

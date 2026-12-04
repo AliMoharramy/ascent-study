@@ -16,7 +16,7 @@ export type AgentOperationStateV1 =
   | { kind: "outcome_unknown"; actionId: string };
 
 export class AgentPersistenceError extends Error {
-  constructor(readonly code: "invalid_time" | "conversation_unavailable" | "active_run_exists" | "stale_lease" | "invalid_transition" | "idempotency_conflict" | "operation_tombstoned" | "presentation_unavailable" | "permission_unavailable" | "target_mismatch" | "corrupt_record" | "authorization_unavailable" | "export_too_large") {
+  constructor(readonly code: "invalid_time" | "conversation_unavailable" | "active_run_exists" | "stale_lease" | "invalid_transition" | "idempotency_conflict" | "operation_tombstoned" | "presentation_unavailable" | "permission_unavailable" | "target_mismatch" | "corrupt_record" | "authorization_unavailable" | "export_too_large" | "planner_request_exhausted" | "invalid_message") {
     super("Agent persistence operation failed: " + code);
     this.name = "AgentPersistenceError";
   }
@@ -397,6 +397,7 @@ export async function createAgentMessageV1(input: {
   db: Db;
   ownerId: string;
   conversationId: string;
+  runId?: string | null;
   messageId: string;
   role: "user" | "assistant" | "system_notice";
   content: string;
@@ -404,6 +405,7 @@ export async function createAgentMessageV1(input: {
   keys: KeyProviderV1;
 }): Promise<void> {
   validTime(input.createdAt);
+  if (input.role === "user" && Buffer.byteLength(input.content, "utf8") > 8 * 1024) throw new AgentPersistenceError("invalid_message");
   const contentEnvelope = await encryptEnvelopeV1(input.content, {
     ownerId: input.ownerId, table: "agent_messages", column: "content_envelope", recordId: input.messageId,
     contentKind: "message_content", schemaVersion: 1,
@@ -417,7 +419,7 @@ export async function createAgentMessageV1(input: {
     if (!conversation) throw new AgentPersistenceError("conversation_unavailable");
     await tx.execute(sql`
       INSERT INTO agent_messages(id,user_id,conversation_id,run_id,role,content_envelope,content_fingerprint_envelope,created_at,expires_at,redacted_at)
-      VALUES(${input.messageId},${input.ownerId},${input.conversationId},NULL,${input.role},${JSON.stringify(contentEnvelope)},NULL,${input.createdAt},${expiry},NULL)
+      VALUES(${input.messageId},${input.ownerId},${input.conversationId},${input.runId ?? null},${input.role},${JSON.stringify(contentEnvelope)},NULL,${input.createdAt},${expiry},NULL)
     `);
     await recordEnvelopeCreated(tx, input.ownerId, input.messageId, contentEnvelope, input.createdAt);
   });
@@ -435,8 +437,12 @@ export async function admitAgentRunV1(input: {
   catalogVersion: string;
   now: string;
   keys: KeyProviderV1;
+  initialUserMessage?: { messageId: string; content: string };
 }): Promise<{ kind: "created"; runId: string } | { kind: "replay"; runId: string; status: RunStateV1 }> {
   validTime(input.now);
+  if (input.initialUserMessage && (!input.initialUserMessage.messageId || Buffer.byteLength(input.initialUserMessage.content, "utf8") > 8 * 1024)) {
+    throw new AgentPersistenceError("invalid_message");
+  }
   const requestEnvelopeText = envelopeText(input.requestFingerprintEnvelope);
   const incomingFingerprint = await decryptEnvelopeV1(
     input.requestFingerprintEnvelope,
@@ -444,6 +450,11 @@ export async function admitAgentRunV1(input: {
     input.keys,
     "utf8",
   );
+  const userMessageEnvelope = input.initialUserMessage ? await encryptEnvelopeV1(input.initialUserMessage.content, {
+    ownerId: input.ownerId, table: "agent_messages", column: "content_envelope", recordId: input.initialUserMessage.messageId,
+    contentKind: "message_content", schemaVersion: 1,
+  }, input.keys) : null;
+  const userMessageExpiry = new Date(Date.parse(input.now) + 90 * 86_400_000).toISOString();
   return withUserTransaction(input.db, input.ownerId, async (tx) => {
     const existing = (await executeRows<{ id: string; conversation_id: string; status: RunStateV1; request_fingerprint_envelope: string | null }>(tx, sql`
       SELECT id,conversation_id,status,request_fingerprint_envelope FROM agent_runs
@@ -478,6 +489,13 @@ export async function admitAgentRunV1(input: {
           ${requestEnvelopeText},'queued',${input.intentVersion},${input.catalogVersion},NULL,NULL,0,0,0,0,${input.now},${input.now},NULL,NULL,'not_requested',1)
       `);
       await recordEnvelopeCreated(tx, input.ownerId, input.runId, input.requestFingerprintEnvelope, input.now);
+      if (userMessageEnvelope && input.initialUserMessage) {
+        await tx.execute(sql`
+          INSERT INTO agent_messages(id,user_id,conversation_id,run_id,role,content_envelope,content_fingerprint_envelope,created_at,expires_at,redacted_at)
+          VALUES(${input.initialUserMessage.messageId},${input.ownerId},${input.conversationId},${input.runId},'user',${JSON.stringify(userMessageEnvelope)},NULL,${input.now},${userMessageExpiry},NULL)
+        `);
+        await recordEnvelopeCreated(tx, input.ownerId, input.initialUserMessage.messageId, userMessageEnvelope, input.now);
+      }
     } catch (error) {
       if (isPostgresUniqueViolation(error)) throw new AgentPersistenceError("active_run_exists");
       throw error;
@@ -495,6 +513,123 @@ export async function admitAgentRunV1(input: {
     `);
     await tx.execute(sql`UPDATE agent_runs SET lease_generation=${generation},updated_at=${input.now} WHERE id=${input.runId} AND user_id=${input.ownerId}`);
     return { kind: "created", runId: input.runId };
+  });
+}
+
+/** Atomically claims the one allowed provider request while the durable run lease is current. */
+export async function claimAgentPlannerRequestV1(input: {
+  db: Db;
+  lease: RunLeaseV1;
+  now: string;
+  provider: string;
+  model: string;
+}): Promise<void> {
+  validTime(input.now);
+  if (!input.provider || input.provider.length > 80 || !input.model || input.model.length > 120) throw new TypeError("Agent provider identity is invalid");
+  await withUserTransaction(input.db, input.lease.ownerId, async (tx) => {
+    const admission = (await executeRows<{ run_id: string; lease_generation: number; lease_token_hash: string | null; lease_expires_at: string | null }>(tx, sql`
+      SELECT run_id,lease_generation,lease_token_hash,lease_expires_at FROM agent_run_admission WHERE user_id=${input.lease.ownerId} FOR UPDATE
+    `))[0];
+    if (!admission?.lease_token_hash || !admission.lease_expires_at || !isCurrentLeaseV1({
+      lease: { ...input.lease, expiresAt: admission.lease_expires_at }, ownerId: input.lease.ownerId,
+      runId: admission.run_id, generation: admission.lease_generation, leaseTokenHash: admission.lease_token_hash, now: input.now,
+    })) throw new AgentPersistenceError("stale_lease");
+    const claimed = await executeRows<{ id: string }>(tx, sql`
+      UPDATE agent_runs SET planner_request_count=1,provider=${input.provider},model=${input.model},budget_state='reserved',updated_at=${input.now}
+       WHERE id=${input.lease.runId} AND user_id=${input.lease.ownerId} AND status='running' AND planner_request_count=0
+       RETURNING id
+    `);
+    if (!claimed.length) throw new AgentPersistenceError("planner_request_exhausted");
+  });
+}
+
+/** Saves the encrypted foreground response and terminal/parked run state under the active fencing lease. */
+export async function persistAgentIntakeResultV1(input: {
+  db: Db;
+  lease: RunLeaseV1;
+  messageId: string;
+  content: string;
+  now: string;
+  status: Extract<RunStateV1, "awaiting_user" | "completed" | "failed" | "cancelled">;
+  readResolutionCount: number;
+  budgetState: "not_requested" | "settled" | "uncertain" | "not_applicable";
+  failureCode?: string | null;
+  keys: KeyProviderV1;
+}): Promise<void> {
+  validTime(input.now);
+  if (!Number.isInteger(input.readResolutionCount) || input.readResolutionCount < 0 || input.readResolutionCount > 8 ||
+      Buffer.byteLength(input.content, "utf8") > 48 * 1024 || (input.failureCode && !/^[a-z0-9_]{1,60}$/u.test(input.failureCode))) {
+    throw new TypeError("Agent intake result exceeds its bounded envelope");
+  }
+  const contentEnvelope = await encryptEnvelopeV1(input.content, {
+    ownerId: input.lease.ownerId, table: "agent_messages", column: "content_envelope", recordId: input.messageId,
+    contentKind: "message_content", schemaVersion: 1,
+  }, input.keys);
+  const expiry = new Date(Date.parse(input.now) + 90 * 86_400_000).toISOString();
+  await withUserTransaction(input.db, input.lease.ownerId, async (tx) => {
+    const admission = (await executeRows<{ run_id: string; lease_generation: number; lease_token_hash: string | null; lease_expires_at: string | null }>(tx, sql`
+      SELECT run_id,lease_generation,lease_token_hash,lease_expires_at FROM agent_run_admission WHERE user_id=${input.lease.ownerId} FOR UPDATE
+    `))[0];
+    if (!admission?.lease_token_hash || !admission.lease_expires_at || !isCurrentLeaseV1({
+      lease: { ...input.lease, expiresAt: admission.lease_expires_at }, ownerId: input.lease.ownerId,
+      runId: admission.run_id, generation: admission.lease_generation, leaseTokenHash: admission.lease_token_hash, now: input.now,
+    })) throw new AgentPersistenceError("stale_lease");
+    const run = (await executeRows<{ conversation_id: string; status: RunStateV1 }>(tx, sql`
+      SELECT conversation_id,status FROM agent_runs WHERE id=${input.lease.runId} AND user_id=${input.lease.ownerId} FOR UPDATE
+    `))[0];
+    if (!run || run.status !== "running") throw new AgentPersistenceError("stale_lease");
+    try { assertRunTransitionV1(run.status, input.status); } catch { throw new AgentPersistenceError("invalid_transition"); }
+    await tx.execute(sql`
+      INSERT INTO agent_messages(id,user_id,conversation_id,run_id,role,content_envelope,content_fingerprint_envelope,created_at,expires_at,redacted_at)
+      VALUES(${input.messageId},${input.lease.ownerId},${run.conversation_id},${input.lease.runId},'assistant',${JSON.stringify(contentEnvelope)},NULL,${input.now},${expiry},NULL)
+    `);
+    await recordEnvelopeCreated(tx, input.lease.ownerId, input.messageId, contentEnvelope, input.now);
+    const terminal = input.status === "completed" || input.status === "failed" || input.status === "cancelled";
+    await tx.execute(sql`
+      UPDATE agent_runs SET status=${input.status},read_resolution_count=${input.readResolutionCount},budget_state=${input.budgetState},
+        failure_code=${input.failureCode ?? null},terminal_at=${terminal ? input.now : null},updated_at=${input.now}
+       WHERE id=${input.lease.runId} AND user_id=${input.lease.ownerId}
+    `);
+    await tx.execute(sql`UPDATE agent_run_admission SET lease_token_hash=NULL,lease_expires_at=NULL,updated_at=${input.now}
+       WHERE user_id=${input.lease.ownerId} AND run_id=${input.lease.runId} AND lease_generation=${input.lease.generation}`);
+  });
+}
+
+export type AgentRunReplayResultV1 =
+  | { kind: "result"; runId: string; status: RunStateV1; content: string }
+  | { kind: "in_progress"; runId: string; status: RunStateV1 }
+  | { kind: "unavailable"; runId: string; status: RunStateV1 | null };
+
+/** Owner-scoped encrypted replay lookup; a repeated client key never launches another planner request. */
+export async function readAgentRunResultV1(input: {
+  db: Db;
+  ownerId: string;
+  runId: string;
+  now: string;
+  keys: KeyProviderV1;
+}): Promise<AgentRunReplayResultV1> {
+  validTime(input.now);
+  return withUserTransaction(input.db, input.ownerId, async (tx) => {
+    const run = (await executeRows<{ status: RunStateV1 }>(tx, sql`
+      SELECT status FROM agent_runs WHERE id=${input.runId} AND user_id=${input.ownerId}
+    `))[0];
+    if (!run) return { kind: "unavailable", runId: input.runId, status: null };
+    const message = (await executeRows<{ id: string; content_envelope: string }>(tx, sql`
+      SELECT id,content_envelope FROM agent_messages
+       WHERE run_id=${input.runId} AND user_id=${input.ownerId} AND role='assistant' AND redacted_at IS NULL AND expires_at > ${input.now}
+       ORDER BY created_at DESC,id DESC LIMIT 1
+    `))[0];
+    if (!message) {
+      if (run.status === "queued" || run.status === "running") return { kind: "in_progress", runId: input.runId, status: run.status };
+      return { kind: "unavailable", runId: input.runId, status: run.status };
+    }
+    try {
+      const content = await decryptEnvelopeV1(envelopeFromText(message.content_envelope), {
+        ownerId: input.ownerId, table: "agent_messages", column: "content_envelope", recordId: message.id,
+        contentKind: "message_content", schemaVersion: 1,
+      }, input.keys, "utf8");
+      return { kind: "result", runId: input.runId, status: run.status, content };
+    } catch { throw new AgentPersistenceError("corrupt_record"); }
   });
 }
 
