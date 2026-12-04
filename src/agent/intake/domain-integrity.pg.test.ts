@@ -149,8 +149,8 @@ describe("A1.2 intake PostgreSQL domain integrity (disposable database only)", (
       createdAt: now, updatedAt: now,
     });
     await testDb.db.insert(studyLogReviews).values({
-      id: "domain-integrity-study-review", userId: ownerId, studyLogId: "domain-integrity-study-log", checkpoint: 1, offsetDays: 1,
-      front: "Synthetic front", back: "Synthetic back", scheduledOn: gameDay, dueOn: gameDay, status: "pending", createdAt: now, updatedAt: now,
+      id: "domain-integrity-study-review", userId: ownerId, studyLogId: "domain-integrity-study-log", checkpoint: 1, offsetDays: 3,
+      front: "Synthetic front", back: "Synthetic back", scheduledOn: "2026-12-07", dueOn: "2026-12-07", status: "pending", createdAt: now, updatedAt: now,
     });
     await testDb.db.insert(quests).values({
       id: "domain-integrity-quest", userId: ownerId, date: gameDay, kind: "core", title: "Synthetic quest", tiersJson: "{}",
