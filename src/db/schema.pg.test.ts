@@ -43,9 +43,9 @@ describe("postgres baseline (Database V2, S1)", () => {
     expect(names).toContain("study_log_reviews");
     expect(names).toContain("ai_budget_reservations");
     for (const table of Object.keys(pgTables)) expect(names, table).toContain(table);
-    // 87 application tables + the migration journal
+    // 88 application tables + the migration journal
     expect(names.length).toBe(Object.keys(pgTables).length + 1);
-    expect(Object.keys(pgTables)).toHaveLength(87);
+    expect(Object.keys(pgTables)).toHaveLength(88);
   });
 
   it("records the applied version with its checksum", async () => {
@@ -296,4 +296,3 @@ describe("postgres baseline (Database V2, S1)", () => {
     ).rejects.toMatchObject({ code: "23505" });
   });
 });
-

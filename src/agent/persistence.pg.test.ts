@@ -185,8 +185,9 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
 
   it("leaves a tampered stored envelope and key audit unchanged when rewrap authentication fails", async () => {
     keys.addVersion("synthetic-3");
-    keys.setCurrent("synthetic-3");
+    keys.setCurrent("synthetic-1");
     await createAgentConversationV1({ db: testDb.db, ownerId, conversationId: "conversation-tampered-rewrap", createdAt: now, title: "Stored encrypted title", keys });
+    keys.setCurrent("synthetic-3");
     const stored = await testDb.query<{ title_envelope: string }>("SELECT title_envelope FROM agent_conversations WHERE user_id=$1 AND id=$2", [ownerId, "conversation-tampered-rewrap"]);
     const envelope = JSON.parse(stored.rows[0]!.title_envelope) as { ciphertext: string };
     const changedCiphertext = `${envelope.ciphertext[0] === "A" ? "B" : "A"}${envelope.ciphertext.slice(1)}`;
@@ -257,7 +258,9 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
     expect(afterAllContentExpiry.conversations).toContainEqual(expect.objectContaining({ id: "conversation-expiry", title: null }));
     expect(afterAllContentExpiry.messages.some((item) => item.id === "message-expiry")).toBe(false);
     expect(afterAllContentExpiry.actions).toContainEqual(expect.objectContaining({ id: actionId, command: null, preview: null }));
-    expect(afterAllContentExpiry.receipts).toContainEqual(expect.objectContaining({ id: receiptId, safeSummary: null, expiresAt: "2027-01-03T10:00:00.000Z" }));
+    const retainedReceipt = afterAllContentExpiry.receipts.find((item) => item.id === receiptId);
+    expect(retainedReceipt).toMatchObject({ id: receiptId, safeSummary: null });
+    expect(Date.parse(String(retainedReceipt?.expiresAt))).toBe(Date.parse("2027-01-03T10:00:00.000Z"));
     expect(afterAllContentExpiry.conversations.some((item) => item.id === "conversation-expiry-other")).toBe(false);
     expect(afterAllContentExpiry.messages.some((item) => item.id === "message-expiry-other")).toBe(false);
 
