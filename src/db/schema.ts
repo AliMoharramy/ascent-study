@@ -999,7 +999,7 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
   createdAt: ts("created_at").notNull(),
 });
 
-// ── 0011 Agent durable encrypted foundation (all user content is an envelope string) ──
+// ── 0009 Agent durable encrypted foundation (all user content is an envelope string) ──
 export const agentConversations = pgTable("agent_conversations", {
   id: text("id").primaryKey(),
   userId: text("user_id").notNull(),
