@@ -37,6 +37,7 @@ function parsePermission(row: typeof agentPermissions.$inferSelect, ownerId: str
     providerScope: row.providerScope,
     status: row.status,
     grantVersion: row.grantVersion,
+    policyVersion: row.policyVersion,
     grantedAt: row.grantedAt,
     expiresAt: row.expiresAt,
     revokedAt: row.revokedAt,
