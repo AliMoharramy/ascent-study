@@ -16,7 +16,7 @@ export type AgentOperationStateV1 =
   | { kind: "outcome_unknown"; actionId: string };
 
 export class AgentPersistenceError extends Error {
-  constructor(readonly code: "invalid_time" | "conversation_unavailable" | "active_run_exists" | "stale_lease" | "invalid_transition" | "idempotency_conflict" | "operation_tombstoned" | "presentation_unavailable" | "permission_unavailable" | "target_mismatch" | "corrupt_record" | "authorization_unavailable") {
+  constructor(readonly code: "invalid_time" | "conversation_unavailable" | "active_run_exists" | "stale_lease" | "invalid_transition" | "idempotency_conflict" | "operation_tombstoned" | "presentation_unavailable" | "permission_unavailable" | "target_mismatch" | "corrupt_record" | "authorization_unavailable" | "export_too_large") {
     super("Agent persistence operation failed: " + code);
     this.name = "AgentPersistenceError";
   }
@@ -33,6 +33,9 @@ const envelopeText = (envelope: EncryptedFieldEnvelopeV1): string => JSON.string
 const envelopeFromText = (value: string): EncryptedFieldEnvelopeV1 => encryptedFieldEnvelopeV1Schema.parse(JSON.parse(value));
 const executeRows = async <T extends Record<string, unknown>>(tx: Tx, query: SQL): Promise<T[]> => (await tx.execute<T>(query)).rows as T[];
 const digestToken = (token: string): string => createHash("sha256").update(token, "utf8").digest("hex");
+const MAX_AGENT_EXPORT_RECORDS = 2_000;
+const MAX_AGENT_EXPORT_PLAINTEXT_BYTES = 5 * 1024 * 1024;
+const MAX_AGENT_EXPORT_RESPONSE_BYTES = 10 * 1024 * 1024;
 
 function isPostgresUniqueViolation(error: unknown): boolean {
   const seen = new Set<object>();
@@ -724,17 +727,7 @@ export async function redactAgentConversationV1(input: { db: Db; ownerId: string
   return withUserTransaction(input.db, input.ownerId, (tx) => redactAgentConversationInTransaction(tx, input));
 }
 
-export async function deleteAgentDataV1(input: { db: Db; ownerId: string; now: string }): Promise<void> {
-  validTime(input.now);
-  await withUserTransaction(input.db, input.ownerId, async (tx) => {
-    // Account deletion removes Agent-only data; domain study records/events are intentionally untouched.
-    for (const table of ["agent_action_receipts", "agent_questions", "agent_approvals", "agent_action_dependencies", "agent_actions", "agent_messages", "agent_run_steps", "agent_run_admission", "agent_runs", "agent_conversations", "agent_permissions", "agent_settings", "agent_operation_tombstones", "agent_key_audit"]) {
-      await tx.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE user_id=${input.ownerId}`);
-    }
-  });
-}
-
-export async function processAgentRetentionBatchV1(input: { db: Db; ownerId: string; now: string; limit?: number }): Promise<{ messages: number; conversations: number; runsFingerprints: number; stepFingerprints: number; actions: number; approvalsRedacted: number; approvalsDeleted: number; receipts: number; permissions: number; questions: number; escalatedUnknowns: number }> {
+export async function processAgentRetentionBatchV1(input: { db: Db; ownerId: string; now: string; limit?: number }): Promise<{ messages: number; conversations: number; runsFingerprints: number; stepFingerprints: number; actions: number; approvalsRedacted: number; approvalsDeleted: number; receiptSummariesRedacted: number; receipts: number; exportAudits: number; permissions: number; questions: number; escalatedUnknowns: number }> {
   validTime(input.now);
   const limit = input.limit ?? 100;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError("Retention batch limit must be 1–500");
@@ -802,9 +795,21 @@ export async function processAgentRetentionBatchV1(input: { db: Db; ownerId: str
         ORDER BY created_at LIMIT ${limit} FOR UPDATE SKIP LOCKED)
       DELETE FROM agent_approvals p USING due WHERE p.id=due.id AND p.user_id=${input.ownerId} RETURNING p.id
     `);
+    const receiptSummariesRedacted = await executeRows<{ id: string }>(tx, sql`
+      WITH due AS (SELECT id FROM agent_action_receipts WHERE user_id=${input.ownerId} AND safe_summary_envelope IS NOT NULL
+        AND created_at <= ${new Date(Date.parse(input.now) - 90 * 86_400_000).toISOString()}
+        ORDER BY created_at LIMIT ${limit} FOR UPDATE SKIP LOCKED)
+      UPDATE agent_action_receipts r SET safe_summary_envelope=NULL,summary_redacted_at=${input.now}
+       FROM due WHERE r.id=due.id AND r.user_id=${input.ownerId} RETURNING r.id
+    `);
     const receipts = await executeRows<{ id: string }>(tx, sql`
       WITH due AS (SELECT id FROM agent_action_receipts WHERE user_id=${input.ownerId} AND expires_at <= ${input.now} ORDER BY expires_at LIMIT ${limit} FOR UPDATE SKIP LOCKED)
       DELETE FROM agent_action_receipts r USING due WHERE r.id=due.id AND r.user_id=${input.ownerId} RETURNING r.id
+    `);
+    const exportAudits = await executeRows<{ id: string }>(tx, sql`
+      WITH due AS (SELECT id FROM agent_export_audit WHERE user_id=${input.ownerId} AND expires_at <= ${input.now}
+        ORDER BY expires_at LIMIT ${limit} FOR UPDATE SKIP LOCKED)
+      DELETE FROM agent_export_audit e USING due WHERE e.id=due.id AND e.user_id=${input.ownerId} RETURNING e.id
     `);
     const permissions = await executeRows<{ id: string }>(tx, sql`
       WITH due AS (SELECT id FROM agent_permissions WHERE user_id=${input.ownerId} AND
@@ -823,7 +828,7 @@ export async function processAgentRetentionBatchV1(input: { db: Db; ownerId: str
       UPDATE agent_actions a SET manual_escalated_at=${input.now},updated_at=${input.now},failure_code='manual_escalation_required'
        FROM due WHERE a.id=due.id AND a.user_id=${input.ownerId} RETURNING a.id
     `);
-    return { messages: messages.length, conversations: conversations.length, runsFingerprints: runsFingerprints.length, stepFingerprints: stepFingerprints.length, actions: dueActions.length, approvalsRedacted: approvalsRedacted.length, approvalsDeleted: approvalsDeleted.length, receipts: receipts.length, permissions: permissions.length, questions: questions.length, escalatedUnknowns: escalated.length };
+    return { messages: messages.length, conversations: conversations.length, runsFingerprints: runsFingerprints.length, stepFingerprints: stepFingerprints.length, actions: dueActions.length, approvalsRedacted: approvalsRedacted.length, approvalsDeleted: approvalsDeleted.length, receiptSummariesRedacted: receiptSummariesRedacted.length, receipts: receipts.length, exportAudits: exportAudits.length, permissions: permissions.length, questions: questions.length, escalatedUnknowns: escalated.length };
   });
 }
 
@@ -835,6 +840,11 @@ export async function redactAllAgentContentV1(input: { db: Db; ownerId: string; 
       await redactAgentConversationInTransaction(tx, { ownerId: input.ownerId, conversationId: row.id, now: input.now });
     }
   });
+}
+
+/** Ordinary history deletion removes content while preserving operation tombstones and unresolved reconciliation evidence. */
+export async function deleteAgentHistoryV1(input: { db: Db; ownerId: string; now: string }): Promise<void> {
+  return redactAllAgentContentV1(input);
 }
 
 export interface AgentDataExportV1 {
@@ -859,11 +869,50 @@ export interface AgentDataExportV1 {
 /** Owner-scoped JSON export. Decrypts user-facing content and omits content-derived hashes and key material. */
 export async function exportAgentDataV1(input: { db: Db; ownerId: string; exportedAt: string; keys: KeyProviderV1 }): Promise<AgentDataExportV1> {
   validTime(input.exportedAt);
-  return withUserTransaction(input.db, input.ownerId, async (tx) => {
+  const auditId = newId();
+  const outcome = await withUserTransaction(input.db, input.ownerId, async (tx) => {
+    let recordCount = 0;
+    let plaintextBytes = 0;
+    const audit = async (result: "succeeded" | "failed", responseBytes: number | null, failureCode: string | null) => {
+      await tx.execute(sql`
+        INSERT INTO agent_export_audit(id,user_id,exported_at,outcome,record_count,response_bytes,failure_code,expires_at)
+        VALUES(${auditId},${input.ownerId},${input.exportedAt},${result},${recordCount},${responseBytes},${failureCode},
+          ${new Date(Date.parse(input.exportedAt) + 365 * 86_400_000).toISOString()})
+      `);
+    };
+    try {
+    const boundedCount = await executeRows<{ record_count: number }>(tx, sql`
+      SELECT count(*)::int AS record_count FROM (
+        SELECT 1 FROM agent_conversations WHERE user_id=${input.ownerId}
+        UNION ALL SELECT 1 FROM agent_messages WHERE user_id=${input.ownerId}
+        UNION ALL SELECT 1 FROM agent_runs WHERE user_id=${input.ownerId}
+        UNION ALL SELECT 1 FROM agent_run_steps WHERE user_id=${input.ownerId}
+        UNION ALL SELECT 1 FROM agent_actions WHERE user_id=${input.ownerId}
+        UNION ALL SELECT 1 FROM agent_approvals WHERE user_id=${input.ownerId}
+        UNION ALL SELECT 1 FROM agent_action_receipts WHERE user_id=${input.ownerId}
+        UNION ALL SELECT 1 FROM agent_questions WHERE user_id=${input.ownerId}
+        UNION ALL SELECT 1 FROM agent_permissions WHERE user_id=${input.ownerId}
+        UNION ALL SELECT 1 FROM agent_settings WHERE user_id=${input.ownerId}
+        UNION ALL SELECT 1 FROM agent_operation_tombstones WHERE user_id=${input.ownerId}
+        UNION ALL SELECT 1 FROM agent_key_audit WHERE user_id=${input.ownerId}
+        LIMIT ${MAX_AGENT_EXPORT_RECORDS + 1}
+      ) AS bounded_records
+    `);
+    recordCount = boundedCount[0]?.record_count ?? 0;
+    if (recordCount > MAX_AGENT_EXPORT_RECORDS) throw new AgentPersistenceError("export_too_large");
+
     const decryptField = async (value: string | null, context: Parameters<typeof decryptEnvelopeV1>[1]): Promise<string | null> => {
       if (value === null) return null;
-      try { return await decryptEnvelopeV1(envelopeFromText(value), context, input.keys, "utf8"); }
-      catch { throw new AgentPersistenceError("corrupt_record"); }
+      try {
+        const plaintext = await decryptEnvelopeV1(envelopeFromText(value), context, input.keys, "utf8");
+        plaintextBytes += Buffer.byteLength(plaintext, "utf8");
+        if (plaintextBytes > MAX_AGENT_EXPORT_PLAINTEXT_BYTES) throw new AgentPersistenceError("export_too_large");
+        return plaintext;
+      }
+      catch (error) {
+        if (error instanceof AgentPersistenceError) throw error;
+        throw new AgentPersistenceError("corrupt_record");
+      }
     };
     const parseExportJson = (value: string | null): unknown => {
       if (value === null) return null;
@@ -886,7 +935,8 @@ export async function exportAgentDataV1(input: { db: Db; ownerId: string; export
       SELECT id,title_envelope,status,schema_version,created_at,updated_at,expires_at FROM agent_conversations WHERE user_id=${input.ownerId} ORDER BY created_at,id
     `);
     const messages = await executeRows<{ id: string; conversation_id: string; run_id: string | null; role: string; content_envelope: string; created_at: string; expires_at: string; redacted_at: string | null }>(tx, sql`
-      SELECT id,conversation_id,run_id,role,content_envelope,created_at,expires_at,redacted_at FROM agent_messages WHERE user_id=${input.ownerId} ORDER BY created_at,id
+      SELECT id,conversation_id,run_id,role,content_envelope,created_at,expires_at,redacted_at FROM agent_messages
+       WHERE user_id=${input.ownerId} AND expires_at > ${input.exportedAt} ORDER BY created_at,id
     `);
     const runs = await executeRows<{ id: string; conversation_id: string; parent_run_id: string | null; client_request_id: string; status: string; intent_version: string; catalog_version: string; provider: string | null; model: string | null; planner_request_count: number; read_resolution_count: number; write_action_count: number; lease_generation: number; created_at: string; updated_at: string; terminal_at: string | null; failure_code: string | null; budget_state: string; schema_version: number }>(tx, sql`
       SELECT id,conversation_id,parent_run_id,client_request_id,status,intent_version,catalog_version,provider,model,planner_request_count,
@@ -903,19 +953,26 @@ export async function exportAgentDataV1(input: { db: Db; ownerId: string; export
     `);
     const approvals = await executeRows<{ id: string; action_id: string; target_refs: string; expected_revisions: string; risk: string; decision: string; source: string; permission_id: string | null; permission_grant_version: number | null; policy_version: string; presentation_id: string; field_set: string; data_categories: string; decided_at: string; expires_at: string; redacted_at: string | null; created_at: string }>(tx, sql`
       SELECT id,action_id,target_refs,expected_revisions,risk,decision,source,permission_id,permission_grant_version,policy_version,presentation_id,
-        field_set,data_categories,decided_at,expires_at,redacted_at,created_at FROM agent_approvals WHERE user_id=${input.ownerId} ORDER BY created_at,id
+        field_set,data_categories,decided_at,expires_at,redacted_at,created_at FROM agent_approvals
+       WHERE user_id=${input.ownerId} AND created_at > ${new Date(Date.parse(input.exportedAt) - 365 * 86_400_000).toISOString()} ORDER BY created_at,id
     `);
     const receipts = await executeRows<{ id: string; action_id: string; operation_key: string; domain_event_id: string | null; domain_entity_type: string | null; domain_entity_id: string | null; outcome: string; receipt_version: number; safe_summary_envelope: string | null; summary_redacted_at: string | null; created_at: string; committed_at: string | null; expires_at: string }>(tx, sql`
       SELECT id,action_id,operation_key,domain_event_id,domain_entity_type,domain_entity_id,outcome,receipt_version,safe_summary_envelope,
-        summary_redacted_at,created_at,committed_at,expires_at FROM agent_action_receipts WHERE user_id=${input.ownerId} ORDER BY created_at,id
+        summary_redacted_at,created_at,committed_at,expires_at FROM agent_action_receipts
+       WHERE user_id=${input.ownerId} AND expires_at > ${input.exportedAt} ORDER BY created_at,id
     `);
     const questions = await executeRows<{ id: string; run_id: string; action_id: string | null; question_kind: string; field_path: string; prompt_key: string; choices_envelope: string | null; status: string; source_message_id: string | null; created_at: string; answered_at: string | null; expires_at: string }>(tx, sql`
       SELECT id,run_id,action_id,question_kind,field_path,prompt_key,choices_envelope,status,source_message_id,created_at,answered_at,expires_at
-      FROM agent_questions WHERE user_id=${input.ownerId} ORDER BY created_at,id
+      FROM agent_questions WHERE user_id=${input.ownerId} AND expires_at > ${input.exportedAt} ORDER BY created_at,id
     `);
     const permissions = await executeRows<Record<string, unknown>>(tx, sql`
       SELECT id,permission_kind,scope,purpose,provider_scope,status,grant_version,granted_at,revoked_at,expires_at,source,policy_version,created_at,updated_at
-      FROM agent_permissions WHERE user_id=${input.ownerId} ORDER BY created_at,id
+      FROM agent_permissions p WHERE user_id=${input.ownerId} AND NOT (
+        ((status='revoked' AND revoked_at <= ${new Date(Date.parse(input.exportedAt) - 365 * 86_400_000).toISOString()}) OR
+         (status='granted' AND expires_at IS NOT NULL AND expires_at <= ${new Date(Date.parse(input.exportedAt) - 365 * 86_400_000).toISOString()}))
+        AND NOT EXISTS (SELECT 1 FROM agent_approvals approval WHERE approval.user_id=${input.ownerId} AND approval.permission_id=p.id
+          AND approval.created_at > ${new Date(Date.parse(input.exportedAt) - 365 * 86_400_000).toISOString()})
+      ) ORDER BY created_at,id
     `);
     const settings = (await executeRows<Record<string, unknown>>(tx, sql`
       SELECT mode,timezone,daily_question_cap,daily_proactive_cap,settings_version,created_at,updated_at FROM agent_settings WHERE user_id=${input.ownerId}
@@ -927,23 +984,30 @@ export async function exportAgentDataV1(input: { db: Db; ownerId: string; export
       SELECT record_id,operation,from_key_version,to_key_version,occurred_at,outcome FROM agent_key_audit WHERE user_id=${input.ownerId} ORDER BY occurred_at,id
     `);
 
+    const exportTime = Date.parse(input.exportedAt);
+    const contentExpired = (expiresAt: string): boolean => Date.parse(expiresAt) <= exportTime;
+    const terminalActionStatuses = new Set(["rejected", "expired", "committed", "failed", "reconciled_committed", "reconciled_failed"]);
     const exportedConversations: Array<Record<string, unknown>> = [];
     for (const row of conversations) exportedConversations.push({
       id: row.id,
-      title: await decryptField(row.title_envelope, { ownerId: input.ownerId, table: "agent_conversations", column: "title_envelope", recordId: row.id, contentKind: "conversation_title", schemaVersion: 1 }),
+      title: contentExpired(row.expires_at) ? null : await decryptField(row.title_envelope, { ownerId: input.ownerId, table: "agent_conversations", column: "title_envelope", recordId: row.id, contentKind: "conversation_title", schemaVersion: 1 }),
       status: row.status, schemaVersion: row.schema_version, createdAt: row.created_at, updatedAt: row.updated_at, expiresAt: row.expires_at,
     });
     const exportedMessages: Array<Record<string, unknown>> = [];
     for (const row of messages) exportedMessages.push({
       id: row.id, conversationId: row.conversation_id, runId: row.run_id, role: row.role,
-      content: await decryptField(row.content_envelope, { ownerId: input.ownerId, table: "agent_messages", column: "content_envelope", recordId: row.id, contentKind: "message_content", schemaVersion: 1 }),
+      content: row.redacted_at !== null || contentExpired(row.expires_at) ? null : await decryptField(row.content_envelope, { ownerId: input.ownerId, table: "agent_messages", column: "content_envelope", recordId: row.id, contentKind: "message_content", schemaVersion: 1 }),
       createdAt: row.created_at, expiresAt: row.expires_at, redactedAt: row.redacted_at,
     });
     const exportedActions: Array<Record<string, unknown>> = [];
     for (const row of actions) {
       // Unknown actions may retain encrypted reconciliation material after deletion; never surface it in user exports.
-      const payload = row.redacted_at === null ? await decryptField(row.payload_envelope, { ownerId: input.ownerId, table: "agent_actions", column: "payload_envelope", recordId: row.id, contentKind: "action_payload", schemaVersion: 1 }) : null;
-      const preview = row.redacted_at === null ? await decryptField(row.preview_envelope, { ownerId: input.ownerId, table: "agent_actions", column: "preview_envelope", recordId: row.id, contentKind: "action_preview", schemaVersion: 1 }) : null;
+      const terminalContentExpired = terminalActionStatuses.has(row.status) &&
+        (row.terminal_at === null || Date.parse(row.terminal_at) + 90 * 86_400_000 <= exportTime);
+      const pendingActionExpired = ["proposed", "awaiting_user", "approved"].includes(row.status) && contentExpired(row.expires_at);
+      const contentAvailable = row.redacted_at === null && !terminalContentExpired && !pendingActionExpired;
+      const payload = contentAvailable ? await decryptField(row.payload_envelope, { ownerId: input.ownerId, table: "agent_actions", column: "payload_envelope", recordId: row.id, contentKind: "action_payload", schemaVersion: 1 }) : null;
+      const preview = contentAvailable ? await decryptField(row.preview_envelope, { ownerId: input.ownerId, table: "agent_actions", column: "preview_envelope", recordId: row.id, contentKind: "action_preview", schemaVersion: 1 }) : null;
       exportedActions.push({
         id: row.id, runId: row.run_id, toolId: row.tool_id, catalogVersion: row.catalog_version, status: row.status, operationKey: row.operation_key,
         command: exportCommand(payload), preview: exportPresentation(preview),
@@ -956,19 +1020,19 @@ export async function exportAgentDataV1(input: { db: Db; ownerId: string; export
     for (const row of receipts) exportedReceipts.push({
       id: row.id, actionId: row.action_id, operationKey: row.operation_key, domainEventId: row.domain_event_id,
       domainEntityType: row.domain_entity_type, domainEntityId: row.domain_entity_id, outcome: row.outcome, receiptVersion: row.receipt_version,
-      safeSummary: await decryptField(row.safe_summary_envelope, { ownerId: input.ownerId, table: "agent_action_receipts", column: "safe_summary_envelope", recordId: row.id, contentKind: "receipt_summary", schemaVersion: 1 }),
+      safeSummary: row.summary_redacted_at !== null || Date.parse(row.created_at) + 90 * 86_400_000 <= exportTime ? null : await decryptField(row.safe_summary_envelope, { ownerId: input.ownerId, table: "agent_action_receipts", column: "safe_summary_envelope", recordId: row.id, contentKind: "receipt_summary", schemaVersion: 1 }),
       summaryRedactedAt: row.summary_redacted_at, createdAt: row.created_at, committedAt: row.committed_at, expiresAt: row.expires_at,
     });
     const exportedQuestions: Array<Record<string, unknown>> = [];
     for (const row of questions) {
-      const choices = await decryptField(row.choices_envelope, { ownerId: input.ownerId, table: "agent_questions", column: "choices_envelope", recordId: row.id, contentKind: "question_choices", schemaVersion: 1 });
+      const choices = contentExpired(row.expires_at) ? null : await decryptField(row.choices_envelope, { ownerId: input.ownerId, table: "agent_questions", column: "choices_envelope", recordId: row.id, contentKind: "question_choices", schemaVersion: 1 });
       exportedQuestions.push({
         id: row.id, runId: row.run_id, actionId: row.action_id, questionKind: row.question_kind, fieldPath: row.field_path,
         promptKey: row.prompt_key, choices: choices === null ? null : parseExportJson(choices), status: row.status,
         sourceMessageId: row.source_message_id, createdAt: row.created_at, answeredAt: row.answered_at, expiresAt: row.expires_at,
       });
     }
-    return {
+    const data: AgentDataExportV1 = {
       format: "ascent-agent-export", version: 1, ownerId: input.ownerId, exportedAt: input.exportedAt,
       conversations: exportedConversations, messages: exportedMessages, runs: runs as Array<Record<string, unknown>>,
       steps: steps as Array<Record<string, unknown>>, actions: exportedActions, approvals: approvals.map((row) => ({
@@ -981,7 +1045,18 @@ export async function exportAgentDataV1(input: { db: Db; ownerId: string; export
       receipts: exportedReceipts, questions: exportedQuestions, permissions, settings,
       operationTombstones, keyAudit,
     };
+    const responseBytes = Buffer.byteLength(JSON.stringify(data), "utf8");
+    if (responseBytes > MAX_AGENT_EXPORT_RESPONSE_BYTES) throw new AgentPersistenceError("export_too_large");
+    await audit("succeeded", responseBytes, null);
+    return { data };
+    } catch (error) {
+      const failureCode = error instanceof AgentPersistenceError ? error.code : "export_failed";
+      await audit("failed", null, failureCode);
+      return { error };
+    }
   });
+  if ("error" in outcome) throw outcome.error;
+  return outcome.data;
 }
 
 /** Hashes used to compare operation identity are encrypted with field-specific AAD, never persisted as plaintext. */
@@ -995,4 +1070,3 @@ export async function encryptActionFingerprintV1(ownerId: string, actionId: stri
 export function canonicalFingerprintInputV1(value: unknown): string {
   return createHash("sha256").update(canonicalJsonV1(value), "utf8").digest("hex");
 }
-

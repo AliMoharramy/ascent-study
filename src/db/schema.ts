@@ -1217,6 +1217,17 @@ export const agentKeyAudit = pgTable("agent_key_audit", {
   outcome: text("outcome").notNull(),
 });
 
+export const agentExportAudit = pgTable("agent_export_audit", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  exportedAt: ts("exported_at").notNull(),
+  outcome: text("outcome").notNull(),
+  recordCount: integer("record_count").notNull(),
+  responseBytes: integer("response_bytes"),
+  failureCode: text("failure_code"),
+  expiresAt: ts("expires_at").notNull(),
+});
+
 /** Every table, keyed by its SQL name (used by the schema/DDL parity test). */
 export const pgTables = {
   users,
@@ -1306,5 +1317,5 @@ export const pgTables = {
   agent_settings: agentSettings,
   agent_operation_tombstones: agentOperationTombstones,
   agent_key_audit: agentKeyAudit,
+  agent_export_audit: agentExportAudit,
 } as const;
-

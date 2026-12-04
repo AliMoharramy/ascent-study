@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { users } from "@/db/schema";
+import { personalTasks, users } from "@/db/schema";
 import { createTestDb, type TestDb } from "@/db/testing";
 import { encryptEnvelopeV1 } from "@/agent/crypto";
 import { SyntheticKeyProvider } from "@/agent/crypto.testing";
@@ -12,7 +12,7 @@ import {
   createAgentActionV1,
   createAgentConversationV1,
   createAgentMessageV1,
-  deleteAgentDataV1,
+  deleteAgentHistoryV1,
   exportAgentDataV1,
   inspectAgentOperationV1,
   processAgentRetentionBatchV1,
@@ -27,6 +27,11 @@ import { rotateAgentStoredEnvelopeV1 } from "@/agent/key-lifecycle";
 const ownerId = "agent-owner-test";
 const otherOwnerId = "agent-other-owner-test";
 const now = "2026-12-01T10:00:00.000Z";
+const agentFixtureTables = [
+  "agent_action_receipts", "agent_questions", "agent_approvals", "agent_action_dependencies", "agent_actions",
+  "agent_messages", "agent_run_steps", "agent_run_admission", "agent_runs", "agent_conversations",
+  "agent_permissions", "agent_settings", "agent_operation_tombstones", "agent_key_audit", "agent_export_audit",
+];
 
 describe("Agent durable persistence (disposable PostgreSQL only)", () => {
   let testDb: TestDb;
@@ -56,8 +61,9 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
   });
 
   beforeEach(async () => {
-    await deleteAgentDataV1({ db: testDb.db, ownerId, now });
-    await deleteAgentDataV1({ db: testDb.db, ownerId: otherOwnerId, now });
+    for (const owner of [ownerId, otherOwnerId]) {
+      for (const table of agentFixtureTables) await testDb.query(`DELETE FROM ${table} WHERE user_id=$1`, [owner]);
+    }
   });
 
   afterAll(async () => {
@@ -79,7 +85,7 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
     }, keys);
   }
 
-  async function admit(runId: string, conversationId: string, clientRequestId = runId, fingerprint = "fingerprint-1") {
+  async function admitAt(runId: string, conversationId: string, clientRequestId = runId, fingerprint = "fingerprint-1", at = now) {
     return admitAgentRunV1({
       db: testDb.db,
       ownerId,
@@ -89,9 +95,13 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
       requestFingerprintEnvelope: await requestEnvelope(runId, fingerprint),
       intentVersion: "intent-v1",
       catalogVersion: "catalog-v1",
-      now,
+      now: at,
       keys,
     });
+  }
+
+  async function admit(runId: string, conversationId: string, clientRequestId = runId, fingerprint = "fingerprint-1") {
+    return admitAt(runId, conversationId, clientRequestId, fingerprint, now);
   }
 
   it("admits one active run per owner under concurrent requests", async () => {
@@ -171,6 +181,181 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
       expect.objectContaining({ record_id: "message-export-owner", operation: "envelope_created", to_key_version: "synthetic-1" }),
     ]));
     expect(JSON.stringify(exported)).not.toContain("wrappedDek");
+  });
+
+  it("leaves a tampered stored envelope and key audit unchanged when rewrap authentication fails", async () => {
+    keys.addVersion("synthetic-3");
+    keys.setCurrent("synthetic-3");
+    await createAgentConversationV1({ db: testDb.db, ownerId, conversationId: "conversation-tampered-rewrap", createdAt: now, title: "Stored encrypted title", keys });
+    const stored = await testDb.query<{ title_envelope: string }>("SELECT title_envelope FROM agent_conversations WHERE user_id=$1 AND id=$2", [ownerId, "conversation-tampered-rewrap"]);
+    const envelope = JSON.parse(stored.rows[0]!.title_envelope) as { ciphertext: string };
+    const changedCiphertext = `${envelope.ciphertext[0] === "A" ? "B" : "A"}${envelope.ciphertext.slice(1)}`;
+    const tampered = JSON.stringify({ ...JSON.parse(stored.rows[0]!.title_envelope), ciphertext: changedCiphertext });
+    await testDb.query("UPDATE agent_conversations SET title_envelope=$1 WHERE user_id=$2 AND id=$3", [tampered, ownerId, "conversation-tampered-rewrap"]);
+    const auditBefore = await testDb.query<{ count: number }>("SELECT count(*)::int AS count FROM agent_key_audit WHERE user_id=$1", [ownerId]);
+
+    await expect(rotateAgentStoredEnvelopeV1({
+      db: testDb.db, ownerId, recordId: "conversation-tampered-rewrap", field: "agent_conversations.title_envelope", now,
+      mode: "rewrap", keys,
+    })).rejects.toMatchObject({ code: "AUTHENTICATION_FAILED" });
+
+    const storedAfter = await testDb.query<{ title_envelope: string }>("SELECT title_envelope FROM agent_conversations WHERE user_id=$1 AND id=$2", [ownerId, "conversation-tampered-rewrap"]);
+    const auditAfter = await testDb.query<{ count: number }>("SELECT count(*)::int AS count FROM agent_key_audit WHERE user_id=$1", [ownerId]);
+    expect(storedAfter.rows[0]!.title_envelope).toBe(tampered);
+    expect(auditAfter.rows[0]!.count).toBe(auditBefore.rows[0]!.count);
+  });
+
+  it("redacts expired content at export time without cleanup and audits a bounded two-owner export", async () => {
+    const contentCreatedAt = "2026-01-01T10:00:00.000Z";
+    const titleExpiry = "2026-04-01T10:00:00.000Z";
+    await createAgentConversationV1({ db: testDb.db, ownerId, conversationId: "conversation-expiry", createdAt: contentCreatedAt, title: "Expired private title", keys });
+    await createAgentMessageV1({ db: testDb.db, ownerId, conversationId: "conversation-expiry", messageId: "message-expiry", role: "user", content: "Expired private message", createdAt: contentCreatedAt, keys });
+    await createAgentConversationV1({ db: testDb.db, ownerId: otherOwnerId, conversationId: "conversation-expiry-other", createdAt: now, title: "Other owner title", keys });
+    await createAgentMessageV1({ db: testDb.db, ownerId: otherOwnerId, conversationId: "conversation-expiry-other", messageId: "message-expiry-other", role: "user", content: "Other owner message", createdAt: now, keys });
+
+    const runCreatedAt = "2026-01-01T10:00:00.000Z";
+    await admitAt("run-expiry", "conversation-expiry", "request-expiry", "expiry-fingerprint", runCreatedAt);
+    const actionId = "action-expiry";
+    const actionPayload = await encryptEnvelopeV1("{\"title\":\"Expired action payload\"}", {
+      ownerId, table: "agent_actions", column: "payload_envelope", recordId: actionId, contentKind: "action_payload", schemaVersion: 1,
+    }, keys);
+    const receiptId = "receipt-expiry";
+    const receiptSummary = await encryptEnvelopeV1("Expired receipt summary", {
+      ownerId, table: "agent_action_receipts", column: "safe_summary_envelope", recordId: receiptId, contentKind: "receipt_summary", schemaVersion: 1,
+    }, keys);
+    const terminalAt = "2026-01-02T10:00:00.000Z";
+    const receiptCreatedAt = "2026-01-03T10:00:00.000Z";
+    await testDb.query(`INSERT INTO agent_actions(id,user_id,run_id,tool_id,catalog_version,payload_schema_version,payload_envelope,target_refs,expected_revisions,risk,status,operation_key,expires_at,created_at,updated_at,terminal_at)
+      VALUES($1,$2,$3,'mutation.personal_task.create','catalog-v1',1,$4,'[]','[]','R1','committed',$5,'2027-01-01T10:00:00Z',$6,$6,$7)`, [
+      actionId, ownerId, "run-expiry", JSON.stringify(actionPayload), "agent:v1:action-expiry", runCreatedAt, terminalAt,
+    ]);
+    await testDb.query(`INSERT INTO agent_action_receipts(id,user_id,action_id,operation_key,outcome,receipt_version,safe_summary_envelope,created_at,expires_at)
+      VALUES($1,$2,$3,$4,'failed',1,$5,$6,'2027-01-03T10:00:00Z')`, [
+      receiptId, ownerId, actionId, "agent:v1:receipt-expiry", JSON.stringify(receiptSummary), receiptCreatedAt,
+    ]);
+
+    const beforeExpiry = await exportAgentDataV1({ db: testDb.db, ownerId, exportedAt: "2026-04-01T09:59:59.999Z", keys });
+    expect(beforeExpiry.conversations).toContainEqual(expect.objectContaining({ id: "conversation-expiry", title: "Expired private title" }));
+    expect(beforeExpiry.messages).toContainEqual(expect.objectContaining({ id: "message-expiry", content: "Expired private message" }));
+    expect(beforeExpiry.actions).toContainEqual(expect.objectContaining({ id: actionId, command: { title: "Expired action payload" } }));
+    expect(beforeExpiry.receipts).toContainEqual(expect.objectContaining({ id: receiptId, safeSummary: "Expired receipt summary" }));
+
+    const atTitleExpiry = await exportAgentDataV1({ db: testDb.db, ownerId, exportedAt: titleExpiry, keys });
+    expect(atTitleExpiry.conversations).toContainEqual(expect.objectContaining({ id: "conversation-expiry", title: null }));
+    expect(atTitleExpiry.messages.some((item) => item.id === "message-expiry")).toBe(false);
+    expect(atTitleExpiry.actions).toContainEqual(expect.objectContaining({ id: actionId, command: { title: "Expired action payload" } }));
+    expect(atTitleExpiry.receipts).toContainEqual(expect.objectContaining({ id: receiptId, safeSummary: "Expired receipt summary" }));
+
+    const atActionExpiry = await exportAgentDataV1({ db: testDb.db, ownerId, exportedAt: "2026-04-02T10:00:00.000Z", keys });
+    expect(atActionExpiry.actions).toContainEqual(expect.objectContaining({ id: actionId, command: null, preview: null }));
+    expect(atActionExpiry.receipts).toContainEqual(expect.objectContaining({ id: receiptId, safeSummary: "Expired receipt summary" }));
+
+    const atReceiptSummaryExpiry = await exportAgentDataV1({ db: testDb.db, ownerId, exportedAt: "2026-04-03T10:00:00.000Z", keys });
+    expect(atReceiptSummaryExpiry.receipts).toContainEqual(expect.objectContaining({ id: receiptId, safeSummary: null }));
+
+    const afterAllContentExpiry = await exportAgentDataV1({ db: testDb.db, ownerId, exportedAt: "2026-04-03T10:00:00.001Z", keys });
+    expect(afterAllContentExpiry.conversations).toContainEqual(expect.objectContaining({ id: "conversation-expiry", title: null }));
+    expect(afterAllContentExpiry.messages.some((item) => item.id === "message-expiry")).toBe(false);
+    expect(afterAllContentExpiry.actions).toContainEqual(expect.objectContaining({ id: actionId, command: null, preview: null }));
+    expect(afterAllContentExpiry.receipts).toContainEqual(expect.objectContaining({ id: receiptId, safeSummary: null, expiresAt: "2027-01-03T10:00:00.000Z" }));
+    expect(afterAllContentExpiry.conversations.some((item) => item.id === "conversation-expiry-other")).toBe(false);
+    expect(afterAllContentExpiry.messages.some((item) => item.id === "message-expiry-other")).toBe(false);
+
+    const afterReceiptMetadataExpiry = await exportAgentDataV1({ db: testDb.db, ownerId, exportedAt: "2027-01-03T10:00:00.001Z", keys });
+    expect(afterReceiptMetadataExpiry.receipts.some((item) => item.id === receiptId)).toBe(false);
+
+    const retainedCiphertext = await testDb.query<{ title_envelope: string | null; content_envelope: string | null; payload_envelope: string | null; safe_summary_envelope: string | null }>(
+      `SELECT c.title_envelope,m.content_envelope,a.payload_envelope,r.safe_summary_envelope
+         FROM agent_conversations c JOIN agent_messages m ON m.conversation_id=c.id AND m.user_id=c.user_id
+         JOIN agent_actions a ON a.run_id='run-expiry' AND a.user_id=c.user_id
+         JOIN agent_action_receipts r ON r.action_id=a.id AND r.user_id=a.user_id
+        WHERE c.id='conversation-expiry' AND c.user_id=$1`, [ownerId],
+    );
+    expect(Object.values(retainedCiphertext.rows[0] ?? {}).every((value) => typeof value === "string")).toBe(true);
+    const audits = await testDb.query<{ outcome: string; response_bytes: number | null }>(
+      "SELECT outcome,response_bytes FROM agent_export_audit WHERE user_id=$1 AND exported_at >= $2 ORDER BY exported_at", [ownerId, titleExpiry],
+    );
+    expect(audits.rows.length).toBeGreaterThanOrEqual(2);
+    expect(audits.rows.every((row) => row.outcome === "succeeded" && Number(row.response_bytes) > 0)).toBe(true);
+
+    const cleanup = await processAgentRetentionBatchV1({ db: testDb.db, ownerId, now: "2026-04-03T10:00:00.001Z" });
+    expect(cleanup.receiptSummariesRedacted).toBe(1);
+    expect(cleanup.receipts).toBe(0);
+    const receiptMetadata = await testDb.query<{ safe_summary_envelope: string | null; expires_at: string }>(
+      "SELECT safe_summary_envelope,expires_at FROM agent_action_receipts WHERE id=$1 AND user_id=$2", [receiptId, ownerId],
+    );
+    expect(receiptMetadata.rows[0]).toEqual({ safe_summary_envelope: null, expires_at: "2027-01-03T10:00:00.000Z" });
+  });
+
+  it("fails oversized exports closed and records only bounded audit metadata", async () => {
+    await testDb.query(`INSERT INTO agent_conversations(id,user_id,status,schema_version,created_at,updated_at,expires_at)
+      SELECT 'large-export-' || n::text,$1,'active',1,$2,$2,$2::timestamptz + interval '90 days'
+      FROM generate_series(1,2001) AS n`, [ownerId, now]);
+
+    await expect(exportAgentDataV1({ db: testDb.db, ownerId, exportedAt: now, keys }))
+      .rejects.toMatchObject({ code: "export_too_large" });
+    const audit = await testDb.query<{ outcome: string; record_count: number; response_bytes: number | null; failure_code: string | null }>(
+      "SELECT outcome,record_count,response_bytes,failure_code FROM agent_export_audit WHERE user_id=$1", [ownerId],
+    );
+    expect(audit.rows).toEqual([{ outcome: "failed", record_count: 2001, response_bytes: null, failure_code: "export_too_large" }]);
+  });
+
+  it("deletes history content while retaining request and unknown-outcome replay closure", async () => {
+    await testDb.query("DELETE FROM personal_tasks WHERE id='history-domain-task'");
+    await testDb.query("DELETE FROM events WHERE id='history-domain-event'");
+    await testDb.db.insert(personalTasks).values({
+      id: "history-domain-task", userId: ownerId, title: "Authoritative study task", status: "open", createdAt: now, updatedAt: now,
+    });
+    await testDb.query("INSERT INTO events(id,user_id,type,payload_json,occurred_at,client_request_id,source,created_at) VALUES($1,$2,$3,'{}',$4,$5,'app',$4)", [
+      "history-domain-event", ownerId, "study_log.created", now, "history-domain-request",
+    ]);
+    await createAgentConversationV1({ db: testDb.db, ownerId, conversationId: "conversation-delete-history", createdAt: now, title: "Delete this title", keys });
+    await createAgentMessageV1({ db: testDb.db, ownerId, conversationId: "conversation-delete-history", messageId: "message-delete-history", role: "user", content: "Delete this message", createdAt: now, keys });
+    await admit("run-delete-history", "conversation-delete-history", "request-delete-history", "same-key-content");
+    const actionId = "action-delete-unknown";
+    const operationKey = "agent:v1:delete-unknown";
+    const payloadEnvelope = await encryptEnvelopeV1("{\"title\":\"Unknown outcome evidence\"}", {
+      ownerId, table: "agent_actions", column: "payload_envelope", recordId: actionId, contentKind: "action_payload", schemaVersion: 1,
+    }, keys);
+    await testDb.query(`INSERT INTO agent_actions(id,user_id,run_id,tool_id,catalog_version,payload_schema_version,payload_envelope,target_refs,expected_revisions,risk,status,operation_key,expires_at,dispatch_generation,created_at,updated_at)
+      VALUES($1,$2,$3,'mutation.personal_task.create','catalog-v1',1,$4,'[]','[]','R1','dispatching',$5,'2026-12-01T10:30:00Z',1,$6,$6)`, [
+      actionId, ownerId, "run-delete-history", JSON.stringify(payloadEnvelope), operationKey, now,
+    ]);
+
+    await deleteAgentHistoryV1({ db: testDb.db, ownerId, now: "2026-12-01T10:01:00.000Z" });
+
+    const conversationRow = await testDb.query<{ status: string; title_envelope: string | null }>("SELECT status,title_envelope FROM agent_conversations WHERE user_id=$1 AND id=$2", [ownerId, "conversation-delete-history"]);
+    expect(conversationRow.rows[0]).toEqual({ status: "deleted", title_envelope: null });
+    const messages = await testDb.query<{ count: number }>("SELECT count(*)::int AS count FROM agent_messages WHERE user_id=$1 AND conversation_id=$2", [ownerId, "conversation-delete-history"]);
+    expect(messages.rows[0]!.count).toBe(0);
+    const action = await testDb.query<{ status: string; payload_envelope: string | null; redacted_at: string | null }>(
+      "SELECT status,payload_envelope,redacted_at FROM agent_actions WHERE user_id=$1 AND id=$2", [ownerId, actionId],
+    );
+    expect(action.rows[0]).toMatchObject({ status: "outcome_unknown" });
+    expect(action.rows[0]!.payload_envelope).not.toBeNull();
+    expect(action.rows[0]!.redacted_at).not.toBeNull();
+    const tombstone = await testDb.query("SELECT reason FROM agent_operation_tombstones WHERE user_id=$1 AND operation_key=$2", [ownerId, operationKey]);
+    expect(tombstone.rows[0]).toEqual({ reason: "conversation_deleted" });
+    await expect(inspectAgentOperationV1({ db: testDb.db, ownerId, operationKey, actionId, actionFingerprint: "same-key-content", keys }))
+      .resolves.toEqual({ kind: "redacted_or_tombstoned" });
+    const redactedExport = await exportAgentDataV1({ db: testDb.db, ownerId, exportedAt: "2026-12-01T10:01:00.000Z", keys });
+    expect(redactedExport.conversations).toContainEqual(expect.objectContaining({ id: "conversation-delete-history", title: null }));
+    expect(redactedExport.messages.some((item) => item.id === "message-delete-history")).toBe(false);
+    expect(redactedExport.actions).toContainEqual(expect.objectContaining({ id: actionId, command: null, preview: null }));
+
+    const originalRun = await testDb.query<{ request_fingerprint_envelope: string | null }>("SELECT request_fingerprint_envelope FROM agent_runs WHERE user_id=$1 AND id=$2", [ownerId, "run-delete-history"]);
+    const admission = await testDb.query<{ run_id: string }>("SELECT run_id FROM agent_run_admission WHERE user_id=$1", [ownerId]);
+    expect(originalRun.rows[0]!.request_fingerprint_envelope).toBeNull();
+    expect(admission.rows[0]).toEqual({ run_id: "run-delete-history" });
+    await expect(admitAt("run-delete-repeat", "conversation-delete-history", "request-delete-history", "same-key-content", "2026-12-01T10:02:00.000Z"))
+      .rejects.toMatchObject({ code: "idempotency_conflict" });
+    await expect(admitAt("run-delete-delayed", "conversation-delete-history", "request-delete-history", "same-key-content", "2027-01-01T10:00:00.000Z"))
+      .rejects.toMatchObject({ code: "idempotency_conflict" });
+
+    const domainTask = await testDb.query("SELECT title,status FROM personal_tasks WHERE id='history-domain-task' AND user_id=$1", [ownerId]);
+    const domainEvent = await testDb.query("SELECT id FROM events WHERE id='history-domain-event' AND user_id=$1", [ownerId]);
+    expect(domainTask.rows[0]).toEqual({ title: "Authoritative study task", status: "open" });
+    expect(domainEvent.rows[0]).toEqual({ id: "history-domain-event" });
   });
 
   it("fences an expired worker with a monotonic generation and token", async () => {
@@ -465,4 +650,3 @@ describe("Agent durable persistence (disposable PostgreSQL only)", () => {
       .resolves.toEqual({ kind: "redacted_or_tombstoned" });
   });
 });
-

@@ -211,6 +211,10 @@ export async function decryptEnvelopeV1(input: unknown, context: EnvelopeContext
 
 export async function rewrapEnvelopeV1(input: unknown, context: EnvelopeContextV1, provider: KeyProviderV1): Promise<EncryptedFieldEnvelopeV1> {
   const envelope = validateEnvelope(input);
+  // A valid wrapped DEK is not proof that the content envelope belongs to this row.
+  // Authenticate the content tag with the supplied owner/table/column/record AAD before rotation.
+  const authenticatedContent = await decryptEnvelopeV1(envelope, context, provider);
+  authenticatedContent.fill(0);
   const oldKey = await getKey(provider, envelope.keyVersion);
   const dek = unwrapDek(envelope.wrappedDek, oldKey);
   const nextKey = await currentKey(provider);
@@ -222,4 +226,3 @@ export async function reencryptEnvelopeV1(input: unknown, context: EnvelopeConte
   const plaintext = await decryptEnvelopeV1(input, context, provider);
   return encryptEnvelopeV1(plaintext, context, provider);
 }
-

@@ -46,12 +46,48 @@ describe("Agent field envelopes", () => {
     keys.setCurrent("k2");
     const rewrapped = await rewrapEnvelopeV1(original, context, keys);
     expect(rewrapped.keyVersion).toBe("k2");
+    expect(rewrapped).toMatchObject({
+      nonce: original.nonce,
+      ciphertext: original.ciphertext,
+      tag: original.tag,
+    });
+    expect(rewrapped.wrappedDek).not.toEqual(original.wrappedDek);
     expect(await decryptEnvelopeV1(rewrapped, context, keys, "utf8")).toBe("content");
     const recovered = await reencryptEnvelopeV1(rewrapped, context, keys);
     expect(recovered.keyVersion).toBe("k2");
     expect(recovered.wrappedDek).not.toBe(rewrapped.wrappedDek);
     expect(recovered.nonce).not.toBe(rewrapped.nonce);
     expect(await decryptEnvelopeV1(recovered, context, keys, "utf8")).toBe("content");
+  });
+
+  it("authenticates content AAD and ciphertext before rewrapping a DEK", async () => {
+    const keys = SyntheticKeyProvider.create("k1");
+    const original = await encryptEnvelopeV1("sensitive content", context, keys);
+    const tampered = { ...original, ciphertext: original.ciphertext.slice(0, -2) + "AA" };
+
+    await expect(rewrapEnvelopeV1(tampered, context, keys))
+      .rejects.toMatchObject({ code: "AUTHENTICATION_FAILED" });
+    await expect(rewrapEnvelopeV1(original, { ...context, ownerId: "owner-b" }, keys))
+      .rejects.toMatchObject({ code: "AUTHENTICATION_FAILED" });
+    await expect(rewrapEnvelopeV1(original, { ...context, recordId: "message-b" }, keys))
+      .rejects.toMatchObject({ code: "AUTHENTICATION_FAILED" });
+    await expect(rewrapEnvelopeV1(original, { ...context, column: "title_envelope" }, keys))
+      .rejects.toMatchObject({ code: "AUTHENTICATION_FAILED" });
+  });
+
+  it("fails a rewrap when historical or current key material is unavailable or invalid", async () => {
+    const keys = SyntheticKeyProvider.create("k1");
+    const original = await encryptEnvelopeV1("sensitive content", context, keys);
+    const missingHistoricalKey = SyntheticKeyProvider.create("k2");
+    await expect(rewrapEnvelopeV1(original, context, missingHistoricalKey))
+      .rejects.toMatchObject({ code: "KEY_UNAVAILABLE" });
+
+    const invalidCurrentKey = {
+      getKey: keys.getKey.bind(keys),
+      getCurrentKey: async () => ({ version: "k2", key: new Uint8Array(31) }),
+    };
+    await expect(rewrapEnvelopeV1(original, context, invalidCurrentKey))
+      .rejects.toMatchObject({ code: "INVALID_KEY" });
   });
 
   it("fails closed on absent keys and payloads beyond the configured bound", async () => {
@@ -61,4 +97,3 @@ describe("Agent field envelopes", () => {
     await expect(encryptEnvelopeV1("content", context, unavailable)).rejects.toMatchObject({ code: "KEY_UNAVAILABLE" });
   });
 });
-
