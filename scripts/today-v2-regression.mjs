@@ -1113,7 +1113,7 @@ async function verifyDelayedAutomaticCompletion() {
     else await first.click("#focus-start");
     await first.waitForFunction(async () => (await (await fetch("/api/focus")).json()).session?.status === "running", { timeout: 5_000 });
     const sessionA = (await focusState(first)).session;
-    await qaRun.fixtures.backdateFocusSession(sessionA.id, 26);
+    await qaRun.fixtures.backdateFocusSession(sessionA.id, 41);
     let heldBlockResponse = null;
     let heldBlockBody = null;
     let resolveBlock;
@@ -1336,16 +1336,16 @@ async function verifyContextualRecommendations() {
   assert.equal(await completionRecommendationId(), null, "ordinary discard does not create a completion suggestion");
 
   const autoCompleted = await startFromToday("video");
-  await qaRun.fixtures.backdateFocusSession(autoCompleted.id, 26);
+  await qaRun.fixtures.backdateFocusSession(autoCompleted.id, 41);
   await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await first.waitForSelector(".today-focus [data-action-id='post-learning']", { timeout: 10_000 });
   const exactReceipt = await request(first, `/api/focus?sessionId=${encodeURIComponent(autoCompleted.id)}`);
-  assert.equal(exactReceipt.payload.completion?.sessionId, autoCompleted.id, "the automatic 25-minute block has an exact persisted completion receipt");
+  assert.equal(exactReceipt.payload.completion?.sessionId, autoCompleted.id, "the automatic 40-minute block has an exact persisted completion receipt");
   assert.equal((await first.$$('.today-focus [data-action-id="post-learning"]')).length, 1, "automatic completion retries do not duplicate the suggestion");
   await dismissRecommendation();
 
   const discardCompleted = await startFromToday("tests");
-  await qaRun.fixtures.backdateFocusSession(discardCompleted.id, 26);
+  await qaRun.fixtures.backdateFocusSession(discardCompleted.id, 41);
   const blockDiscardDialog = new Promise((resolve) => first.once("dialog", (dialog) => void dialog.accept().then(resolve)));
   await first.click('.today-focus button[title="Discard session"]');
   await blockDiscardDialog;
@@ -1382,7 +1382,7 @@ async function verifyContextualRecommendations() {
   await first.click("main button.btn-ghost");
   await first.waitForFunction(() => location.pathname === "/today", { timeout: 8_000 });
   await first.waitForSelector('.today-focus [data-action-id="post-learning"]', { timeout: 5_000 });
-  console.log("PASS contextual focus guidance: six kinds, manual completion, ordinary discard, 25-minute completion, block discard, stale suppression, and fullscreen handoff.");
+  console.log("PASS contextual focus guidance: six kinds, manual completion, ordinary discard, 40-minute completion, block discard, stale suppression, and fullscreen handoff.");
 }
 
 async function verifyKeyboardAndQuickActions() {
@@ -1672,12 +1672,12 @@ async function completeBlockInFullscreen(kind) {
   assert.equal(started.postCount, 1, `${kind} Start sends one mutation`);
   const session = (await focusState(first)).session;
   assert.equal(session?.kind, kind, `${kind} selection is persisted on the server`);
-  const backdated = await qaRun.fixtures.backdateFocusSession(session.id, 26);
+  const backdated = await qaRun.fixtures.backdateFocusSession(session.id, 41);
   assert.equal(backdated.rowCount, 1, `${kind} fixture is backdated to the ordinary completed-block threshold`);
   await first.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await first.waitForSelector('main [data-reason-code="confirmed-focus-completion"]', { timeout: 10_000 });
   const feedback = await first.$eval('main [data-reason-code="confirmed-focus-completion"]', (element) => element.innerText);
-  assert.match(feedback, new RegExp(`Recorded session: ${optionLabel} · 25 min recorded\\.`), `${kind} completion reports persisted type and duration`);
+  assert.match(feedback, new RegExp(`Recorded session: ${optionLabel} · 40 min recorded\\.`), `${kind} completion reports persisted type and duration`);
   assert.equal((await focusState(first)).session, null, `${kind} completion ends the exact server session`);
   return session;
 }

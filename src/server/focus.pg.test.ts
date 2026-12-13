@@ -131,7 +131,7 @@ describe("PostgreSQL focus transactions", () => {
     expect(await completedFocusReceipt(fixture.db, userId, manual.id)).toBeNull();
   });
 
-  it("stops at 25 active minutes and completes the selected personal task once", async () => {
+  it("stops at 40 active minutes and completes the selected personal task once", async () => {
     const taskId = "mine-focus-block";
     await fixture.db.insert(personalTasks).values({
       id: taskId,
@@ -149,18 +149,18 @@ describe("PostgreSQL focus transactions", () => {
       taskTitle: "Review chapter 4",
     }, { now });
 
-    const early = await completeFocusBlock(fixture.db, userId, started.id, new Date(now.getTime() + 24 * 60_000 + 59_000));
+    const early = await completeFocusBlock(fixture.db, userId, started.id, new Date(now.getTime() + 39 * 60_000 + 59_000));
     expect(early.blockCompleted).toBe(false);
     expect(early.session.status).toBe("running");
 
-    const completed = await completeFocusBlock(fixture.db, userId, started.id, new Date(now.getTime() + 25 * 60_000 + 30_000));
+    const completed = await completeFocusBlock(fixture.db, userId, started.id, new Date(now.getTime() + 40 * 60_000 + 30_000));
     expect(completed).toMatchObject({
       blockCompleted: true,
       taskAutoCompleted: true,
       session: {
         status: "ended",
-        minutes: 25,
-        endedAt: "2026-11-14T00:54:00.000Z",
+        minutes: 40,
+        endedAt: "2026-11-14T01:09:00.000Z",
         taskAutoCompleted: true,
       },
     });
@@ -168,17 +168,17 @@ describe("PostgreSQL focus transactions", () => {
     expect(await completedFocusReceipt(fixture.db, userId, started.id)).toMatchObject({
       sessionId: started.id,
       kind: "video",
-      minutes: 25,
+      minutes: 40,
       taskAutoCompleted: true,
     });
 
-    const retry = await completeFocusBlock(fixture.db, userId, started.id, new Date(now.getTime() + 26 * 60_000));
+    const retry = await completeFocusBlock(fixture.db, userId, started.id, new Date(now.getTime() + 41 * 60_000));
     expect(retry).toMatchObject({ blockCompleted: true, taskAutoCompleted: true, session: { id: started.id } });
     const stoppedEvents = await listEvents(fixture.db, userId, "focus.stopped");
     expect(stoppedEvents).toHaveLength(1);
     expect(stoppedEvents[0]).toMatchObject({
       clientRequestId: `focus-block-${started.id}`,
-      payload: { request: { sessionId: started.id, blockMinutes: 25 }, taskAutoCompleted: true },
+      payload: { request: { sessionId: started.id, blockMinutes: 40 }, taskAutoCompleted: true },
     });
     expect(await listEvents(fixture.db, userId, "personal_task.completed")).toHaveLength(1);
   });
@@ -217,21 +217,21 @@ describe("PostgreSQL focus transactions", () => {
       taskTitle: "Run for 20 minutes",
     }, { now });
 
-    const result = await completeFocusBlock(fixture.db, userId, started.id, new Date(now.getTime() + 25 * 60_000));
+    const result = await completeFocusBlock(fixture.db, userId, started.id, new Date(now.getTime() + 40 * 60_000));
 
     expect(result).toMatchObject({ blockCompleted: true, taskAutoCompleted: false });
     expect(await fixture.db.select().from(habitLogs)).toHaveLength(0);
     expect(await listEvents(fixture.db, userId, "habit.logged")).toHaveLength(0);
   });
 
-  it("does not let discard erase a block once 25 active minutes have elapsed", async () => {
+  it("does not let discard erase a block once 40 active minutes have elapsed", async () => {
     const started = await startFocus(fixture.db, userId, { kind: "review" }, { now });
-    const result = await discardFocus(fixture.db, userId, new Date(now.getTime() + 25 * 60_000));
+    const result = await discardFocus(fixture.db, userId, new Date(now.getTime() + 40 * 60_000));
 
     expect(result).toMatchObject({
       blockCompleted: true,
       taskAutoCompleted: false,
-      session: { id: started.id, status: "ended", minutes: 25 },
+      session: { id: started.id, status: "ended", minutes: 40 },
     });
     expect(await listEvents(fixture.db, userId, "focus.discarded")).toHaveLength(0);
     expect(await listEvents(fixture.db, userId, "focus.stopped")).toHaveLength(1);

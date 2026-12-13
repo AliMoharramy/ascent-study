@@ -18,4 +18,4 @@ One source-grounded cloze prompt and answer scheduled by the server for +3, +7, 
 
 ## Native focus session
 
-A server-owned Ascent focus session controlled by the Windows widget through the website's authenticated `/api/focus` endpoint. The widget displays a local 25-minute countdown derived from the server's elapsed milliseconds; the server remains authoritative for running/paused state and recorded focus time.
+A server-owned Ascent focus session controlled by the Windows widget through the website's authenticated `/api/focus` endpoint. The widget displays server-derived elapsed time and ends the session at 40 active minutes, excluding paused time; the server remains authoritative for running/paused state and recorded focus time.

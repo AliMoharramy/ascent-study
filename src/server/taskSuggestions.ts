@@ -13,9 +13,9 @@ const suggestionSchema = z.object({
 });
 
 const localSuggestion = (openCount: number) => ({
-  title: openCount ? "Choose one open task for a focused 25-minute block" : "Plan one clear study task for your next focus block",
+  title: openCount ? "Choose one open task for a focused 40-minute block" : "Plan one clear study task for your next focus block",
   reason: openCount ? "A short, uninterrupted session is a practical next step." : "A small concrete task makes it easier to begin.",
-  estimatedMinutes: 25,
+  estimatedMinutes: 40,
 });
 
 export async function taskSuggestion(db: Db, userId: string, today: string, shareTaskTitlesWithAi: boolean) {

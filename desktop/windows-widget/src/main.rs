@@ -390,9 +390,9 @@ fn start_focus_action(
 fn show_focus_completion(ui: &FocusWidget, task_completed: bool) {
     ui.set_completion_text(
         if task_completed {
-            "25-minute block complete · task completed"
+            "40-minute block complete · task completed"
         } else {
-            "25-minute focus block complete"
+            "40-minute focus block complete"
         }
         .into(),
     );
@@ -832,14 +832,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             let elapsed = ui.get_elapsed_seconds();
-            let next = elapsed.saturating_add(1).min(25 * 60);
+            let next = elapsed.saturating_add(1).min(40 * 60);
             ui.set_elapsed_seconds(next);
             ui.set_timer_text(format_time(next).into());
-            if next >= 25 * 60 && ui.get_session_active() && !ui.get_busy() {
+            if next >= 40 * 60 && ui.get_session_active() && !ui.get_busy() {
                 let session = state.lock().ok().and_then(|shared| shared.focus.clone());
                 if let Some(session) = session {
                     ui.set_busy(true);
-                    ui.set_message("Completing the 25-minute focus block…".into());
+                    ui.set_message("Completing the 40-minute focus block…".into());
                     complete_focus_block_action(weak.clone(), state.clone(), session.id);
                 }
             }

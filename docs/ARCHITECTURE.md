@@ -55,7 +55,7 @@ browser ──HTTP──▶ route handler / server component
 
 ## Focus block behavior
 
-The website and Windows widget use the same server-owned focus session. A running block ends after 25 active minutes;
+The website and Windows widget use the same server-owned focus session. A running block ends after 40 active minutes;
 paused time is excluded, and the database records exactly 25 minutes at that boundary. The server finalizes the block
 when a client reports the boundary or requests a session transition after it, so closing one client does not leave a
 completed block running. Eligible selected course lessons, personal tasks, and manually completable Today items use
