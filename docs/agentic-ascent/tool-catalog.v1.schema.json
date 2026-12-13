@@ -10,6 +10,7 @@
     "catalogVersion",
     "status",
     "baseline",
+    "sharingCategories",
     "executionRules",
     "tools",
     "semanticConstraints",
@@ -35,6 +36,15 @@
       "pattern": "^[0-9a-f]{40}$",
       "minLength": 40,
       "maxLength": 40
+    },
+    "sharingCategories": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/definitions/AgentDataCategoryV1"
+      }
     },
     "executionRules": {
       "type": "object",
@@ -272,6 +282,19 @@
     }
   },
   "definitions": {
+    "AgentDataCategoryV1": {
+      "type": "string",
+      "enum": [
+        "agent_conversation",
+        "previous_conversation",
+        "private_study_notes",
+        "course_refs",
+        "task_titles",
+        "reflection_wellbeing",
+        "study_aggregates",
+        "aggregates"
+      ]
+    },
     "schemaReference": {
       "type": "object",
       "additionalProperties": false,
